@@ -66,6 +66,25 @@ describe("a branch switch", () => {
     expect(getMemory(ctx, many)!.hits).toBe(hits + 1); // still mostly right
   });
 
+  test("the commit is a commit, with a branch and without one, and a file in the top folder counts when only the text names it", () => {
+    const ctx = makeCtx(), main = git(ctx.root, "rev-parse", "--abbrev-ref", "HEAD");
+    git(ctx.root, "checkout", "-qb", "refunds");
+    writeFileSync(join(ctx.root, "refund.ts"), "export const refund = 2;\n"); git(ctx.root, "add", "-A"); git(ctx.root, "commit", "-qm", "refund");
+    const commit = git(ctx.root, "rev-parse", "--short", "HEAD");
+    expect(headOf(ctx.root)).toEqual({ branch: "refunds", commit });
+    const id = remember(ctx, { kind: "fact", text: "Refunds live in refund.ts. Not in other.ts, e.g. v1.2" }).id;
+    expect(getMemory(ctx, id)!.place).toEqual({ branch: "refunds", commit, files: { "refund.ts": [] } });
+    git(ctx.root, "checkout", "-q", "--detach");
+    expect(headOf(ctx.root)).toEqual({ branch: "", commit });
+    git(ctx.root, "checkout", "-q", main);
+    expect(recall(ctx, "refunds")[0].gone).toEqual(["refund.ts"]);
+    // The branch is gone, the commit is still known: a session's note finds its file there.
+    const s = (openDb(ctx).query("INSERT INTO sessions(prompt, head) VALUES('x', ?) RETURNING id").get(JSON.stringify({ branch: "refunds", commit })) as any).id;
+    git(ctx.root, "branch", "-qD", "refunds");
+    const late = remember(ctx, { kind: "lesson", text: "Round amounts in refund.ts", origin: `session:${s}` }).id;
+    expect(getMemory(ctx, late)!.place!.files).toEqual({ "refund.ts": [] });
+  });
+
   test("a note with paths outside the project, or without git, does no harm", () => {
     const ctx = makeCtx({ "a.txt": "x" }, false);
     const id = remember(ctx, { kind: "fact", text: "Look at /etc/hosts and ../secret/x.txt and a.txt", files: ["../x", "/etc/hosts", "a.txt"] }).id;

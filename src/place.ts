@@ -13,8 +13,8 @@ export interface Head { branch: string; commit: string }
 export const git = (cwd: string, ...args: string[]) => { try { const r = Bun.spawnSync(["git", ...args], { cwd, stdin: "ignore", stderr: "ignore" }); return r.exitCode === 0 ? r.stdout.toString() : null; } catch { return null; } };
 /** Null outside git and before the first commit. The branch is empty when none is checked out. */
 export function headOf(cwd: string): Head | null {
-  const [branch, commit] = (git(cwd, "rev-parse", "--abbrev-ref", "HEAD", "--short", "HEAD") ?? "").trim().split("\n");
-  return branch && commit ? { branch: branch === "HEAD" ? "" : branch, commit } : null;
+  const commit = git(cwd, "rev-parse", "--short", "HEAD")?.trim(); // two calls: in one, the option for the name counts for both
+  return commit ? { branch: git(cwd, "symbolic-ref", "--short", "-q", "HEAD")?.trim() ?? "", commit } : null;
 }
 
 const inside = (f: string) => !!f && !isAbsolute(f) && !/^[a-z]:/i.test(f) && !f.split(/[\\/]/).includes("..");
@@ -22,7 +22,8 @@ const read = (root: string, f: string): string | null => { try { const p = join(
 const has = (code: string, name: string) => new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(code);
 /** Names of code in a sentence: `quoted`, called(), camelCase, snake_case. */
 const names = (text: string) => [...new Set([...text.matchAll(/`([A-Za-z_$][\w$]{2,})(?:\(\))?`|(?<![\w$.\/])([A-Za-z_$][\w$]{2,})\(|(?<![\w$.\/-])([a-z]+[A-Z][\w$]*|[a-z]+_[a-z_\d]+)(?![\w$.\/-])/g)].map((m) => m[1] ?? m[2] ?? m[3]))].slice(0, 12);
-const paths = (text: string) => [...text.matchAll(/(?<![\w@.\/:-])((?:[\w@.-]+\/)+[\w@.-]*\w)/g)].map((m) => m[1]);
+/** With a folder, or a bare name with an ending. Only those that exist are kept, so "e.g." does no harm. */
+const paths = (text: string) => [...text.matchAll(/(?<![\w@.\/:-])((?:[\w@.-]+\/)+[\w@.-]*\w|[\w@.-]*\w\.[a-z]\w{0,9}(?![\w\/]))/gi)].map((m) => m[1]);
 
 /** What a new note refers to. `then` is the state it is about, when that is not what is checked out now. */
 export function placeOf(root: string, text: string, files: string[], then?: Partial<Head>): Place {
