@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 (2026-12-30)
+
+### New
+
+- Approvals tied to exact code, memories checked against the branch, worktrees, and a diff view (fa110b9)
+
+### Fixed and improved
+
+- Ctrl-C right before a command or a file change starts is no longer missed (caa46eb)
+- On Windows, Meelin recognizes the current worktree when the folder has a short name (98aba61)
+
 ## 0.4.0 (2026-12-30)
 
 ### New
