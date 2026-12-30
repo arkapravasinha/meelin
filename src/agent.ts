@@ -481,6 +481,7 @@ async function executeTool(ctx: Ctx, env: ToolEnv, tools: Map<string, any>, call
   try {
     const changes = tool.caps.some((c: string) => c === "write" || c === "exec") || (call.name === "delegate" && call.args?.tasks?.some?.((t: any) => t?.write));
     if (changes && !env.readonly && !env.depth && !env.taskId && env.cwd === ctx.root) await (env.checkpoint ??= beginCheckpoint(ctx, { sessionId: env.sessionId!, thread: env.thread, prompt: env.prompt ?? "" }).catch((e) => { emit(openDb(ctx), "checkpoint.error", { error: String(e) }); return null; }));
+    if (env.signal?.aborted) return `Error: ${call.name} did not run: stopped by the user.`; // while the files were being saved, or a person was asked
     const out = await tool.run(call.args ?? {}, outside ? { ...env, outside } : env);
     const types = ["edit_file", "multi_edit", "write_file"].includes(call.name) && ctx.config.agent.types !== "off" ? await typeErrors(ctx, env, String(call.args?.path)) : "";
     const after = await runHooks(ctx, "afterTool", env.cwd, { sessionId: env.sessionId, result: out.slice(0, 20_000) }, { name: call.name, args: call.args });

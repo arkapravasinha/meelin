@@ -176,6 +176,13 @@ describe("stopping", () => {
     expect(Date.now() - t0).toBeLessThan(12_000);
     expect(await Bun.file(`${ctx.root}/late.txt`).exists()).toBe(false);
   }, 25000);
+  test("a command does not start when the stop came just before it", async () => {
+    const root = makeCtx().root, t0 = Date.now();
+    const r = await runShell("echo late > late.txt; sleep 8", root, 60_000, {}, AbortSignal.abort());
+    expect(r.code).not.toBe(0);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(await Bun.file(`${root}/late.txt`).exists()).toBe(false);
+  }, 15_000);
   test("a timeout stops what the shell started too, and keeps the output so far", async () => {
     const root = makeCtx().root, t0 = Date.now();
     const r = await runShell("echo before; (sleep 12; echo late > late.txt) | cat", root, 1500);

@@ -102,6 +102,7 @@ export function shellArgv(cmd: string): string[] {
 }
 
 export async function runShell(cmd: string, cwd: string, timeoutMs = 120_000, extraEnv: Record<string, string> = {}, signal?: AbortSignal, sandbox?: Ctx) {
+  if (signal?.aborted) return { code: 143, out: "", err: "stopped before it started" }; // an event that is over is not sent again
   const proc = Bun.spawn(sandbox ? shellSandboxArgv(sandbox, shellArgv(cmd), cwd) : shellArgv(cmd), { cwd, env: { ...scrubbedEnv(), ...extraEnv }, stdout: "pipe", stderr: "pipe" });
   const text = ["", ""], readers = [proc.stdout, proc.stderr].map((s) => s.getReader());
   const reading = Promise.all(readers.map(async (r, i) => {
