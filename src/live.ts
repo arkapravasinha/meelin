@@ -217,7 +217,7 @@ export class LivePrinter {
     else if (name === "backup_model") this.note(`  ${v.from} does not answer (${short(v.why, 90)}). Going on with ${v.to}.`, c.y);
     else if (name === "hook_blocked") this.note(`✗ ${v.hook} does not accept this yet. Working on it.`, c.y);
     else if (name === "loop_round") this.note(`\n● Round ${v.n} of at most ${v.max}`, c.cy);
-    else if (name === "loop_checked") this.note(v.ok ? "✓ the check passes" : "✗ the check does not pass yet", v.ok ? c.cy : c.y);
+    else if (name === "loop_checked") this.note(v.ok ? "✓ the check passes" : v.review ? `✗ not yet: ${v.review}` : "✗ the check does not pass yet", v.ok ? c.cy : c.y);
     else if (name === "spec_step") this.note(`\n● ${v.step === "plan" ? "Splitting the spec into tasks" : v.step === "task" ? `Task ${v.id} (${v.n} of ${v.of}): ${v.title}` : v.step === "check" ? "Checking every requirement" : `Repairing ${v.open.join(", ")} (try ${v.n} of ${v.of})`}`, c.cy);
     else if (name === "loop_guard") this.note(`  ⟲ ${v.nudge}`, c.m);
   }

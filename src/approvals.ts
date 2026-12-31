@@ -53,7 +53,7 @@ export function personOnly(cmd: string, pos: string[]): boolean {
   if (cmd === "config") return !!sub && sub !== "get";
   if (cmd === "providers") return !!sub && !["ls", "list", "test"].includes(sub);
   if (cmd === "mcp") return !!sub && !["ls", "list", "test", "serve"].includes(sub);
-  if (cmd === "memory") return ["share", "promote", "forget", "edit", "off", "on"].includes(sub);
+  if (cmd === "memory") return ["share", "promote", "keep", "forget", "edit", "off", "on"].includes(sub);
   if (cmd === "brain") return !!sub && !["ls", "list", "search", "show", "status", "new"].includes(sub);
   if (cmd === "agents") return ["accept", "dismiss"].includes(sub);
   if (cmd === "spec") return ["approve", "build", "loop"].includes(sub);

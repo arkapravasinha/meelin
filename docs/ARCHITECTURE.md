@@ -111,6 +111,8 @@ gate → cards on the board → after approval, tracks success rate, rolls back 
    `preference` (user/team style), `decision` (from meetings/Jira).
 3. **Dedupe/reinforce**: the same statement again → bump `strength`, else insert. A similar older one stays, marked as older.
    `strength` decays with age; recall ranks by relevance × strength.
+   A note that was retired comes back only when a person says so, or an agent names the note it corrects. Notes are never
+   copied to other projects unasked: Meelin suggests, a person decides (`memory promote|keep`).
 4. **Search learning**: files *opened and then edited* in successful sessions are written to
    `file_affinity(term, path, weight)`. Future queries sharing terms boost those files.
    → search improves with use, no training required.

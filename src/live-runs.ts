@@ -2,7 +2,7 @@
 import type { AgUiEvent } from "./agent";
 import type { Ctx } from "./config";
 import { brainPath, emit, openDb } from "./db";
-import { listLoops, runLoop } from "./loop";
+import { doneWhen, listLoops, runLoop } from "./loop";
 import { buildSpec, checkSpec, newSpec, planSpec, slug } from "./spec";
 
 export interface Live { stop: AbortController; inbox: string[]; what: string; /** The step of a spec it is at. */ step?: any }
@@ -22,9 +22,10 @@ export function stop(ctx: Ctx, id: string): boolean { const l = running(ctx, id)
 export function steer(ctx: Ctx, id: string, text: string): boolean { const l = running(ctx, id); if (!l || l.stop.signal.aborted || !text.trim()) return false; l.inbox.push(text.trim()); return true; }
 export function stopAll(ctx: Ctx) { for (const [k, l] of live) if (k.startsWith(`${brainPath(ctx)}\0`)) l.stop.abort(); }
 
-export function startLoop(ctx: Ctx, o: { goal: string; until?: string; max?: number; budget?: number }): number {
+export function startLoop(ctx: Ctx, o: { goal: string; until?: string; condition?: string; max?: number; budget?: number }): number {
+  doneWhen(o, ctx.root); // says what is wrong before anything starts
   const ctl: Live = { stop: new AbortController(), inbox: [], what: "loop" };
-  const done = runLoop(ctx, { goal: String(o.goal ?? ""), until: o.until?.trim() || undefined, max: o.max, budget: o.budget, signal: ctl.stop.signal });
+  const done = runLoop(ctx, { goal: String(o.goal ?? ""), until: o.until?.trim() || undefined, condition: o.condition?.trim() || undefined, max: o.max, budget: o.budget, signal: ctl.stop.signal });
   // The row is written before the first wait, so its number is known here.
   const id = o.goal?.trim() ? listLoops(ctx, 1)[0]?.id : 0;
   if (!id) { done.catch(() => {}); throw new Error("a loop needs a goal"); }

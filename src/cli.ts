@@ -72,7 +72,7 @@ ${c.b("Work")}
   meelin chat --continue          go on with the last chat (chats: list · --resume <number>)
   meelin status                   what needs you, and what is going on
   meelin undo | redo [id]         take back the file changes of a request
-  meelin loop "<goal>" --until "<command>" [--max 10] [--budget 2]     rounds until the check passes
+  meelin loop "<goal>" --until "<command or condition>" [--condition "<in your words>"] [--max 10] [--budget 2]     rounds until it holds
   meelin spec new "<idea>"        write a spec · spec approve|build|check|show <name>
   meelin pr [checks|comments|fix] [number]     pull requests (needs gh)
   meelin cost [--days 30]         what the models cost     meelin hooks [ls|add|rm]     your own commands around actions
@@ -575,10 +575,12 @@ async function main() {
     case "acp": { const { serveAcp } = await import("./acp"); await serveAcp(process.stdin as any, (l) => process.stdout.write(l)); return process.exit(0); }
     case "loop": {
       const L = await import("./loop"), [sub, arg] = pos;
-      const show = (l: any) => `${c.b(`#${l.id}`)} ${l.status === "done" ? c.g(l.status) : c.y(l.status)} ${l.goal.replace(/\s+/g, " ").slice(0, 80)} ${c.d(`${JSON.parse(l.rounds).length} rounds${l.cost ? ` · ${money(l.cost)}` : ""}`)}${l.note ? `\n    ${c.d(l.note)}` : ""}`;
+      const show = (l: any) => `${c.b(`#${l.id}`)} ${l.status === "done" ? c.g(l.status) : c.y(l.status)} ${l.goal.replace(/\s+/g, " ").slice(0, 80)} ${c.d(`${JSON.parse(l.rounds).length} rounds${l.cost ? ` · ${money(l.cost)}` : ""}`)}\n    ${c.d(`done when ${L.doneText(l)}`)}${l.note ? `\n    ${c.d(l.note)}` : ""}`;
       if (!sub || (sub === "ls" && pos.length === 1)) return console.log(L.listLoops(ctx).map(show).join("\n") || 'no loops yet. Start one: meelin loop "make the tests pass" --until "bun test"');
       if (sub === "show" && +arg) { const l = L.listLoops(ctx, 1000).find((x) => x.id === +arg); if (!l) throw new Error(`no loop #${arg}`); return console.log(`${show(l)}\n${JSON.parse(l.rounds).map((r: any) => `\n${r.ok ? c.g("✓") : c.y("✗")} Round ${r.n} ${c.d(r.files.join(", ") || "no files changed")}\n${r.summary.slice(0, 800)}`).join("\n")}`); }
-      const r = await inTerminal((t) => L.runLoop(ctx, { ...t, goal: pos.join(" "), until: typeof f.until === "string" ? f.until : undefined, max: f.max ? +f.max : undefined, budget: f.budget ? +f.budget : undefined }));
+      const w = L.doneWhen({ until: typeof f.until === "string" ? f.until : undefined, condition: typeof f.condition === "string" ? f.condition : undefined }, ctx.root);
+      console.log(c.d(`Done when ${L.doneText({ until_cmd: w.cmd, until_words: w.words })}.`));
+      const r = await inTerminal((t) => L.runLoop(ctx, { ...t, goal: pos.join(" "), until: typeof f.until === "string" ? f.until : undefined, condition: typeof f.condition === "string" ? f.condition : undefined, max: f.max ? +f.max : undefined, budget: f.budget ? +f.budget : undefined }));
       console.log(`\n${r.status === "done" ? c.g("✓ done") : c.y("■ stopped")}: ${r.note}${r.cost ? c.d(` · ${money(r.cost)}`) : ""}`);
       process.exitCode = r.status === "done" ? 0 : 1;
       return learnLater(ctx);
@@ -694,9 +696,14 @@ async function main() {
       if (sub === "export") { exportMemoryMd(ctx); return console.log(join(ctx.dir, "MEMORY.md")); }
       if (sub === "share") { const r = (await import("./brain")).shareMemory(ctx, +a[0], a[1] ?? "global"); return console.log(`${r.created ? "shared" : "reinforced"} → ${r.brain} #${r.id}`); }
       if (sub === "promote") { const r = B.promoteMemory(ctx, +a[0]); return console.log(`${r.created ? "promoted" : "reinforced"} → global #${r.id}`); }
+      if (sub === "keep") { const r = B.keepHere(ctx, +String(a[0] ?? "").replace(/^#/, "")); return console.log(`#${String(a[0]).replace(/^#/, "")} stays in this project${r.removed ? `; its copy g${r.removed} for all projects is removed` : ""}`); }
       if (f.global || sub === "global") return console.log((await import("./brain")).listGlobalMemories(ctx, 100).map((m) => `g${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${m.text.slice(0, 110)} ${c.d(m.origin ?? "")}`).join("\n") || "global brain is empty");
       const silent = B.silentMemories(ctx);
-      return console.log(listMemories(ctx, 100).map((m) => `#${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${silent.has(m.id) ? c.y(`(${silent.get(m.id)}) `) : ""}${m.title ? c.b(m.title) + " " : ""}${m.text.slice(0, 120)} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)}, ${B.writtenBy(m.origin)}`)}`).join("\n") || "empty");
+      console.log(listMemories(ctx, 100).map((m) => `#${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${silent.has(m.id) ? c.y(`(${silent.get(m.id)}) `) : ""}${m.title ? c.b(m.title) + " " : ""}${m.text.slice(0, 120)} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)}, ${B.writtenBy(m.origin)}`)}`).join("\n") || "empty");
+      const share = B.shareable(ctx), copied = B.copiedUnasked(ctx);
+      if (share.length) console.log(`\n${c.b("Often useful here. Useful in all your projects?")}\n${share.slice(0, 8).map((m) => `  #${m.id} ${m.text.slice(0, 120)}`).join("\n")}\n${c.d("yes: meelin memory promote <id> · only here: meelin memory keep <id>")}`);
+      if (copied.length) console.log(`\n${c.b("Copied to all projects by an older version, without asking:")}\n${copied.slice(0, 8).map((m) => `  #${m.id} ${m.text.slice(0, 120)}`).join("\n")}\n${c.d("fine: meelin memory promote <id> · take it back: meelin memory keep <id>")}`);
+      return;
     }
     case "task": {
       const [sub, ...a] = pos;

@@ -136,7 +136,7 @@ The Forge page in the dashboard has the same controls.
 ```
 meelin                                 # chat in this project; type / for commands, exit to leave
 meelin run "fix the flaky test"        # one task
-meelin loop "…" --until "bun test"     # work in rounds until the command passes
+meelin loop "…" --until "bun test"     # work in rounds until the command passes, or a condition in plain words holds
 meelin spec new "…"                    # write a spec, approve it, build it, check it
 meelin undo                            # take back the files the last request changed
 meelin serve                           # the dashboard; --global shows all your projects
@@ -153,7 +153,7 @@ meelin work                            # let agents work through the board
 | **Steer and stop** | Type while an agent works and it hears you at its next step. Stop keeps the chat open |
 | **Plan first** | `/plan <task>` shows what would change before anything does |
 | **Undo and resume** | Take back the file changes of any request, and go on with any old chat |
-| **Loops** | One goal, round after round, until your command passes. [How](docs/SPECS_AND_LOOPS.md) |
+| **Loops** | One goal, round after round, until your command passes or a condition in your own words holds. [How](docs/SPECS_AND_LOOPS.md) |
 | **Specs** | Numbered requirements you approve, built task by task, each one checked at the end. [How](docs/SPECS_AND_LOOPS.md#specs) |
 | **Hooks** | Your own commands before and after tools, and before "done" counts. [How](docs/HOOKS.md) |
 | **Pull requests** | Read checks and review comments, fix them, open a new one |
@@ -179,7 +179,7 @@ Type `/` for commands and `@` for files. `/plan` shows what would change before 
 
 ### Loops, specs and hooks
 
-**Loop:** one goal, round after round, until your command passes. [More](docs/SPECS_AND_LOOPS.md#loops)
+**Loop:** one goal, round after round, until your command passes or a condition in your own words holds. [More](docs/SPECS_AND_LOOPS.md#loops)
 
 ![Demo. Two tests fail. In the chat, "/loop" with "bun test" as its goal fixes one file per round and runs the tests itself after each round, until they pass. The chat then explains the changes, and "/undo" takes the last round back](https://raw.githubusercontent.com/arkapravasinha/meelin/main/docs/images/demo-loop.gif)
 
@@ -225,15 +225,16 @@ Ask for parallel helpers, or let the agent decide. Each one has its own context,
 - **Commands:** type `/`. everything Meelin can do is there, without leaving the chat: `/status` shows what needs you, `/loop`, `/spec`, `/tasks`, `/tools`, `/settings` and many more; `/help` lists them. After a command, the list suggests what fits: your models, roles, setting names, tools or waiting approvals.
 - **While it works:** the answer appears as the model writes it. The line below says what is happening, such as "Reading auth.ts" or "Running the tests", and for how long.
 - **An answer has to pass the checks.** If your tests fail after an answer appeared, the chat says that it does not count yet, and the agent keeps working.
-- **It does not go round in circles.** When the same command fails with the same error three times although the agent changed files, it is told to look for the cause. After five times it stops, says what it tried, and asks what you want. `/loop` ends after three rounds with the same error.
+- **It does not go round in circles.** When the same command fails with the same error three times although the agent changed files, it is told to look for the cause. After five times it stops, says what it tried, and asks what you want. `/loop` ends after three rounds with the same error, or when a reviewer sees no progress twice.
 - **Add a word:** type while it works and press Enter. The agent reads it before its next step.
 - **Files and pictures:** `@` and a few letters finds a file. Ctrl-V adds the picture on the clipboard, as does `/paste`; you can also drag a picture into the terminal. Meelin draws it so that you see what you send: in full quality in iTerm2, WezTerm, Kitty, Ghostty and terminals that know Sixel (such as Windows Terminal), and built from small character shapes elsewhere. `/picture` opens it in full size. It stays with the chat (in `.meelin/pictures`, on your computer) for later questions. The model must be able to see pictures.
-- **Loops and specs:** `/loop "make the tests pass" --until "bun test"` and `/spec` run right in the chat. The conversation knows what they did, and `/undo` takes their changes back, a round at a time.
+- **Loops and specs:** `/loop "make the tests pass" --until "bun test"` works until a command passes, `/loop "document the settings" --until "the README explains every option"` until your condition holds, and `/spec` run right in the chat. The conversation knows what they did, and `/undo` takes their changes back, a round at a time.
 - **Plan first:** `/plan <task>`, then say yes, or say what should be different.
 - **What changed:** after an answer that changed files, the chat lists them with their added and removed lines, and shows a short diff right there. `/diff` shows everything not committed yet, `/diff last` only the last message, `/diff branch` everything since the branch started, `/diff src/cart.ts` one file; `--stat` leaves out the lines. The dashboard has the same under Changes.
 - **Branches and worktrees:** the first line of the chat and `/status` name the branch. `/worktree` lists the checkouts of the project, `/worktree new fix-login` makes a second one next to it on its own branch, `/worktree rm fix-login` removes it (the branch stays; uncommitted work is never thrown away). Agents can list and compare worktrees, and ask you before they make or remove one.
 - **Context length:** the chat starts by saying how much the model takes in right now. With Ollama that is what the model was loaded with, often far less than it could take, and Meelin warns below 16k tokens. Before the model is loaded it says "unknown" and tells you after the first answer. For other local servers it is unknown unless you set `agent.contextTokens`.
 - **Which memories were used:** a line under your message names the notes the agent got. `/memory used` shows each one with its date, who wrote it, its branch and why it was picked; `/memory show|edit|off|on|forget <id>` changes it. A note about a file or function that is not in the current checkout, for example after a branch switch, is marked and goes last until the code is there again. A note you replaced or switched off stays that way when an agent only repeats it.
+- **Notes for all projects:** Meelin never copies a note to your other projects by itself. `/memory` lists the ones that help often here; `/memory promote <id>` uses one everywhere, `/memory keep <id>` leaves it in this project and takes a copy back that an older version made.
 - **Take back:** `/undo` returns the files to how they were before the last message, and `/redo` brings the changes back. Your own edits since then stay; if they touch the same lines, nothing is changed. It needs git, and does not cover what a command did outside the project.
 - **Old chats:** `/chats` lists them, `/resume 2` goes on with one. `meelin chat --continue` opens the last one. Long chats are summarized on their own, or now with `/compact`.
 - **Stop and leave:** Ctrl-C stops the reply and the commands it started, and the chat stays open. `exit`, `/exit` or Ctrl-D leaves.

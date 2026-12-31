@@ -55,12 +55,12 @@ export async function evolve(ctx: Ctx) {
   const reflected = await reflectPending(ctx);
   const ideas = mineRepeatedCommands(ctx);
   const pruned = decayMemories(ctx);
-  const promoted = (await import("./brain")).autoPromote(ctx);
+  const shareable = (await import("./brain")).suggestSharing(ctx);
   await syncToolIndex(ctx);
   exportMemoryMd(ctx);
   const db = openDb(ctx);
   kvSet(db, "evolve.last", String(Date.now()));
-  const out = { reflected, toolIdeas: ideas.length, pruned, promoted: promoted.length };
+  const out = { reflected, toolIdeas: ideas.length, pruned, shareable };
   emit(db, "evolve.done", out);
   return out;
 }

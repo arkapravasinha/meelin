@@ -463,7 +463,8 @@ async function route(ctx: Ctx, req: Request, url: URL, p: string): Promise<Respo
   if (/^\/api\/memories\/\d+\/share$/.test(p) && m === "POST") { const b = await req.json().catch(() => ({})); try { return json((await import("./brain")).shareMemory(ctx, id(/memories\/(\d+)\/share$/), String(b.to ?? "global"), "human")); } catch (e: any) { return json({ error: e.message }, 400); } }
   if (p === "/api/memories/global" && m === "GET") return json((await import("./brain")).listGlobalMemories(ctx));
   if (/^\/api\/memories\/global\/\d+$/.test(p) && m === "DELETE") { (await import("./brain")).forgetGlobal(ctx, id(/global\/(\d+)$/)); return json({ ok: true }); }
-  if (/^\/api\/memories\/\d+\/promote$/.test(p) && m === "POST") { try { return json((await import("./brain")).promoteMemory(ctx, id(/memories\/(\d+)\/promote$/), "human")); } catch (e: any) { return json({ error: e.message }, 400); } }
+  if (/^\/api\/memories\/\d+\/promote$/.test(p) && m === "POST") { try { return json((await import("./brain")).promoteMemory(ctx, id(/memories\/(\d+)\/promote$/))); } catch (e: any) { return json({ error: e.message }, 400); } }
+  if (/^\/api\/memories\/\d+\/keep$/.test(p) && m === "POST") { try { return json((await import("./brain")).keepHere(ctx, id(/memories\/(\d+)\/keep$/))); } catch (e: any) { return json({ error: e.message }, 400); } }
 
   // Recurring jobs
   if (p === "/api/jobs" && m === "GET") return json({ jobs: listJobs(ctx), templates: JOB_TEMPLATES });
@@ -481,7 +482,7 @@ async function route(ctx: Ctx, req: Request, url: URL, p: string): Promise<Respo
   if (/^\/api\/jobs\/\d+\/run$/.test(p) && m === "POST") { const jid = id(/jobs\/(\d+)\/run$/); runJob(ctx, jid, "manual").catch(() => {}); return json({ started: true }); }
 
   // What the harness has learned (self-improvement made visible)
-  if (p === "/api/learning") return json(learningReport(ctx));
+  if (p === "/api/learning") { const B = await import("./brain"); return json({ ...learningReport(ctx), share: B.shareable(ctx).map((m) => ({ id: m.id, text: m.text, hits: m.hits })), copied: B.copiedUnasked(ctx) }); }
 
   // Config (view / edit / share) + command reference
   if (p === "/api/config" && m === "GET") return json(configView(ctx));

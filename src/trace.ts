@@ -34,6 +34,7 @@ export const failureKey = (out: string) => out.replace(/\x1b\[[0-9;]*m/g, "")
   .replace(/\d{4}-\d\d-\d\d[T ][\d:.]+Z?|\b\d\d:\d\d:\d\d\b/g, "<time>").replace(/\b\d+(\.\d+)?\s?(ms|µs|us|ns|s|secs?|seconds?)\b/g, "<time>")
   .replace(/0x[0-9a-f]+/gi, "<address>").replace(/(\/private)?\/(tmp|var\/folders)\/[^\s"')]+/g, "<temp>").replace(/(\.\w+)(:\d+){1,2}/g, "$1").trim();
 
+const REPEATED = (name: string) => `Trajectory check: you have called ${name} with identical arguments 3 times. The result will not change — try a different approach (search, read the exact text, or ask).`;
 const EDITS = new Set(["write_file", "edit_file", "multi_edit", "apply_patch"]);
 /**
  * Live loop detection inside a run. The same call three times with nothing changed in between, errors in a row, and the
@@ -41,23 +42,26 @@ const EDITS = new Set(["write_file", "edit_file", "multi_edit", "apply_patch"]);
  */
 export class LoopGuard {
   private calls = new Map<string, number>();
-  private failures = new Map<string, { key: string; n: number }>();
+  private failures = new Map<string, { key: string; n: number; edits: number }>();
   private errStreak = 0;
+  private edits = 0;
   observe(name: string, args: any, result: string): { nudge: string; stop: boolean } | null {
     const call = `${name}:${JSON.stringify(args)}`, error = result.startsWith("Error"), exit = /^(?:\[The sandbox[^\n]*\n)?exit (-?\d+)\n?([\s\S]*)/.exec(result);
-    if (EDITS.has(name) && !error) this.calls.clear(); // the same call can give another result now
+    if (EDITS.has(name) && !error) { this.calls.clear(); this.edits++; } // the same call can give another result now
     const n = (this.calls.get(call) ?? 0) + 1;
     this.calls.set(call, n);
     this.errStreak = error ? this.errStreak + 1 : 0;
     const what = name === "bash" ? `\`${String(args?.command ?? "").replace(/\s+/g, " ").slice(0, 120)}\`` : name;
     if (error || (exit && exit[1] !== "0")) {
-      const key = failureKey(result), before = this.failures.get(call), same = before?.key === key ? before.n + 1 : 1;
-      this.failures.set(call, { key, n: same });
-      const tries = exit && !exit[2].trim() ? 2 : 1; // a command that fails without a word may still be getting closer
-      if (same === 5 * tries) return { stop: true, nudge: `${what} failed the same way ${same} times.` };
-      if (same === 3 * tries) return { stop: false, nudge: `Trajectory check: ${what} failed the same way ${same} times, so the last changes did not touch the cause. Do not try another variation. Read the error and the code it points to, say what you now think is wrong, and check that first.` };
+      const key = failureKey(result), before = this.failures.get(call), again = before?.key === key;
+      // Without a word and without an edit in between it is waiting for something (is the server up?), not going in circles.
+      const waiting = again && !!exit && !exit[2].trim() && before!.edits === this.edits, same = again ? before!.n + (waiting ? 0 : 1) : 1;
+      this.failures.set(call, { key, n: same, edits: this.edits });
+      if (waiting) return n === 3 ? { stop: false, nudge: REPEATED(name) } : null;
+      if (same === 5) return { stop: true, nudge: `${what} failed the same way ${same} times.` };
+      if (same === 3) return { stop: false, nudge: `Trajectory check: ${what} failed the same way ${same} times, so the last changes did not touch the cause. Do not try another variation. Read the error and the code it points to, say what you now think is wrong, and check that first.` };
     } else this.failures.delete(call);
-    if (n === 3) return { stop: false, nudge: `Trajectory check: you have called ${name} with identical arguments 3 times. The result will not change — try a different approach (search, read the exact text, or ask).` };
+    if (n === 3) return { stop: false, nudge: REPEATED(name) };
     if (this.errStreak === 4) return { stop: false, nudge: "Trajectory check: 4 tool errors in a row. Stop, re-read the relevant file/state, state your hypothesis, then act." };
     return null;
   }

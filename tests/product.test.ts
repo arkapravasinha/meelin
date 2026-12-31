@@ -197,16 +197,17 @@ describe("learning report", () => {
 
 describe("global brain", () => {
   test("useful lessons from one workspace are recalled in another; file-specific and external ones are not", async () => {
-    const { remember, recall, autoPromote, listGlobalMemories } = await import("../src/brain");
+    const { remember, recall, getMemory, shareable, promoteMemory, listGlobalMemories } = await import("../src/brain");
     const a = makeCtx(), b = makeCtx();
     const db = openDb(a);
     const L = remember(a, { kind: "lesson", text: "When bun test hangs, look for an unclosed Bun.serve in the test teardown" });
     const F = remember(a, { kind: "lesson", text: "Retry logic for flaky uploader lives here", files: ["src/upload.ts"] });
     const X = remember(a, { kind: "pitfall", text: "Meeting said deploys freeze on Fridays", origin: "meeting:standup" });
     db.query("UPDATE memories SET hits=5").run();
-    const promoted = autoPromote(a);
-    expect(promoted).toEqual([L.id]);
-    expect(autoPromote(a)).toEqual([]); // idempotent
+    expect(shareable(a).map((m) => m.id)).toEqual([L.id]);
+    expect(recall(b, "bun test hangs teardown").map((m) => m.text)).not.toContain(getMemory(a, L.id)!.text); // suggested, not copied
+    promoteMemory(a, L.id);
+    expect(shareable(a)).toEqual([]);
     const got = recall(b, "bun test hangs teardown");
     const g = got.find((m) => m.scope === "global");
     expect(g?.text).toContain("unclosed Bun.serve");

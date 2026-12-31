@@ -4,9 +4,11 @@ import { call, makeCtx, scriptModel } from "./helpers";
 import { fakeModel, said, world, type Reply } from "./world";
 import { runAgent, type AgUiEvent } from "../src/agent";
 import { decideProposal, listProposals, proposeRule } from "../src/agentsmd";
-import { autoPromote, getMemory, recall, remember, silentMemories, switchMemory, updateMemory } from "../src/brain";
+import { copiedUnasked, getMemory, globalCtx, keepHere, listGlobalMemories, promoteMemory, recall, reflectSession, remember, shareable, silentMemories, suggestSharing, switchMemory, updateMemory } from "../src/brain";
 import type { Ctx } from "../src/config";
 import { openDb } from "../src/db";
+import { approved, doneText, doneWhen, noProgress } from "../src/loop";
+import { personOnly } from "../src/approvals";
 import { failureKey, LoopGuard } from "../src/trace";
 import { allTools } from "../src/tools";
 
@@ -34,6 +36,28 @@ describe("a correction", () => {
     expect(remember(two.c, { kind: "decision", text: TABS, origin: session(two.c), replaces: two.b }).retired).toBeUndefined();
     expect(texts(two.c, "indentation")).toEqual([TABS]);
   });
+  test("the same in other words stays retired too, but new facts are never lost", () => {
+    const { c, b } = corrected(), agent = (text: string) => remember(c, { kind: "decision", text, origin: session(c) });
+    expect(agent("Always use tabs for all indentation")).toMatchObject({ created: false, retired: { by: b } });
+    expect(texts(c, "indentation")).toEqual([SPACES]);
+    for (const t of ["Never use tabs for indentation", "Tabs in the browser UI have an indentation of 4 pixels", "Use four spaces for indentation"]) expect(agent(t).created).toBe(true);
+    const d = makeCtx(), port = remember(d, { kind: "fact", text: "Metrics listen on port 4817" }).id;
+    remember(d, { kind: "fact", text: "Metrics moved to the shared gateway", replaces: port });
+    expect(remember(d, { kind: "fact", text: "Metrics now listen on port 4818", origin: session(d) }).created).toBe(true);
+    expect(remember(d, { kind: "fact", text: "Metrics always listen on port 4817" }).created).toBe(true); // a person may say so
+  });
+  test("the reflector is told what was retired, and may bring back only that", async () => {
+    const { c, a, b } = corrected(), other = remember(c, { kind: "fact", text: "Billing runs nightly" }).id;
+    let seen = "", say: any[] = [];
+    scriptModel([{ text: "ok" }], (_s, user) => { seen = user; return { memories: say }; });
+    const reflect = async (m: any[]) => { say = m; const id = +session(c).slice(8); openDb(c).query("UPDATE sessions SET status='ok' WHERE id=?").run(id); await reflectSession(c, id); };
+    await reflect([{ kind: "fact", text: "Billing runs hourly", replaces: other }]);
+    expect(seen).toContain(`"${TABS}", replaced by #${b} "${SPACES}"`);
+    expect(silentMemories(c).has(other)).toBe(false);
+    await reflect([{ kind: "decision", text: TABS, replaces: b }]);
+    expect(silentMemories(c).get(b)).toBe("replaced");
+    expect(silentMemories(c).has(a)).toBe(false);
+  });
   test("a note that a person switched off is not brought back by naming another one", () => {
     const c = makeCtx(), a = remember(c, { kind: "decision", text: TABS }).id, b = remember(c, { kind: "decision", text: SPACES }).id;
     switchMemory(c, a, false);
@@ -44,28 +68,62 @@ describe("a correction", () => {
 });
 
 describe("a project's notes stay in the project", () => {
+  const ids = (c: Ctx) => shareable(c).map((m) => m.id);
   test("being sent with every request is no sign that a preference is useful elsewhere", () => {
     const c = makeCtx(), id = remember(c, { kind: "preference", text: "Always deploy from the blue account" }).id;
     for (let i = 0; i < 5; i++) expect(texts(c, "rename a css colour")).toHaveLength(1);
     expect(getMemory(c, id)!.hits).toBe(0);
-    expect(autoPromote(c)).toEqual([]);
+    expect(ids(c)).toEqual([]);
     for (let i = 0; i < 3; i++) recall(c, "how do we deploy");
-    expect(autoPromote(c)).toEqual([id]);
+    expect(ids(c)).toEqual([id]);
   });
   test("counts from before this was fixed start again, once", () => {
     const c = makeCtx(), id = remember(c, { kind: "preference", text: "Always deploy from the blue account" }).id;
     openDb(c).query("UPDATE memories SET hits=40 WHERE id=?").run(id);
-    expect(autoPromote(c)).toEqual([]);
+    expect(ids(c)).toEqual([]);
     openDb(c).query("UPDATE memories SET hits=3 WHERE id=?").run(id);
-    expect(autoPromote(c)).toEqual([id]);
+    expect(ids(c)).toEqual([id]);
   });
   test("a file named only in the text ties a note to the project, also one from an older version", () => {
     const c = makeCtx({ "src/pay.ts": "export function charge() {}\n" });
     const a = remember(c, { kind: "lesson", text: "In src/pay.ts the first charge() is ignored" }).id, b = remember(c, { kind: "pitfall", text: "Never edit src/pay.ts by hand" }).id;
     openDb(c).query("UPDATE memories SET hits=9").run();
     openDb(c).query("UPDATE memories SET place=NULL WHERE id=?").run(b);
-    expect([a, b, ...autoPromote(c)]).toEqual([a, b]);
+    expect([a, b, ...ids(c)]).toEqual([a, b]);
   });
+  test("nothing is copied by itself: it is suggested once, and a person decides", () => {
+    const c = makeCtx(), a = remember(c, { kind: "lesson", text: "Close every Zanzibar socket in teardown" }).id, b = remember(c, { kind: "lesson", text: "Warm the Quokka cache first" }).id;
+    openDb(c).query("UPDATE memories SET hits=3").run();
+    expect([suggestSharing(c), suggestSharing(c)]).toEqual([2, 0]);
+    const global = () => listGlobalMemories(c).map((m) => m.text);
+    expect(global()).not.toContain("Close every Zanzibar socket in teardown");
+    promoteMemory(c, a); keepHere(c, b);
+    expect(global()).toContain("Close every Zanzibar socket in teardown");
+    expect(global()).not.toContain("Warm the Quokka cache first");
+    expect(ids(c)).toEqual([]);
+    expect(copiedUnasked(c)).toEqual([]);
+    for (const sub of ["promote", "keep"]) expect(personOnly("memory", [sub])).toBe(true);
+  });
+  test("copies that an older version made without asking are listed, and can be kept or taken back", () => {
+    const c = makeCtx(), old = (text: string) => { const id = remember(c, { kind: "preference", text }).id, g = promoteMemory(c, id).id; openDb(c).query("DELETE FROM kv WHERE k=?").run(`shared.ok:${id}`); openDb(c).query("UPDATE events SET data=? WHERE type='memory.promoted' AND json_extract(data,'$.id')=?").run(JSON.stringify({ id, globalId: g, actor: "auto" }), id); return { id, g }; };
+    const one = old("Deploy from the Vermilion account"), two = old("Answer in Klingon");
+    expect(copiedUnasked(c).map((x) => x.id)).toEqual([one.id, two.id]);
+    expect(keepHere(c, one.id)).toEqual({ removed: one.g });
+    promoteMemory(c, two.id);
+    expect(copiedUnasked(c)).toEqual([]);
+    expect(getMemory(globalCtx(c)!, one.g)).toBeNull();
+    expect(getMemory(globalCtx(c)!, two.g)!.text).toBe("Answer in Klingon");
+    expect(getMemory(c, one.id)!.text).toContain("Vermilion"); // the note itself stays
+  });
+  test("the real program shows both and takes the decision", async () => {
+    const m = fakeModel(), w = world({ "README.md": "x\n" }, m);
+    await w.run(["memory", "add", "lesson", "Close sockets in teardown"]);
+    const { Database } = await import("bun:sqlite"), db = new Database(`${w.root}/.meelin/brain.db`); db.exec("UPDATE memories SET hits=3"); db.close();
+    expect((await w.run(["memory"])).out).toContain("Useful in all your projects?");
+    expect((await w.run(["memory", "keep", "1"])).out).toContain("stays in this project");
+    expect((await w.run(["memory"])).out).not.toContain("Useful in all your projects?");
+    m.stop();
+  }, 60_000);
 });
 
 describe("a dismissed rule", () => {
@@ -120,9 +178,12 @@ describe("going round in circles", () => {
     const outs = [fail(), fail(), fail("expected 2 got 1"), fail("expected 2 got 1"), "exit 0\nok\n", fail(), fail()];
     expect(outs.map(next)).toEqual(outs.map(() => null)); // it moves: no hint
   });
-  test("a command that fails without a word says little, so it gets twice as many tries", () => {
-    const g = new LoopGuard(), got = Array.from({ length: 10 }, (_, i) => { g.observe("write_file", { path: "a", content: i }, "ok"); return g.observe("bash", { command: "test -s x" }, "exit 1\n"); });
-    expect(got.map((x) => (x ? (x.stop ? "stop" : "hint") : "-")).join(" ")).toBe("- - - - - hint - - - stop");
+  test("a command that fails without a word counts after edits; without edits it may be waiting for something", () => {
+    const quiet = "exit 1\n", show = (x: any) => (x ? (x.stop ? "stop" : "hint") : "-");
+    const g = new LoopGuard();
+    expect(Array.from({ length: 5 }, (_, i) => { g.observe("write_file", { path: "a", content: i }, "ok"); return show(g.observe("bash", { command: "test -s x" }, quiet)); }).join(" ")).toBe("- - hint - stop");
+    const h = new LoopGuard();
+    expect(Array.from({ length: 8 }, () => show(h.observe("bash", { command: "curl -sf localhost:1" }, quiet))).join(" ")).toBe("- - hint - - - - -");
   });
   test("running a passing test again after an edit is no loop", () => {
     const g = new LoopGuard();
@@ -159,4 +220,68 @@ describe("going round in circles", () => {
     expect((await w.run(["loop", "show", "1"])).out).not.toContain("Round 5");
     m.stop();
   }, 90_000);
+});
+
+describe("when a loop is done", () => {
+  test("a command, a condition in plain words, or both; a sentence never reaches the shell", () => {
+    const c = makeCtx({ "check.sh": "exit 0\n" }), of = (until?: string, condition?: string) => doneWhen({ until, condition }, c.root);
+    for (const cmd of ["bun test", "bun run test all", "git status in src", "git diff --exit-code", "CI=1 bun test", "test -f out.txt", "./check.sh", "! grep -rq TODO src", "bun test && git diff --quiet"]) expect(of(cmd)).toEqual({ cmd, words: undefined });
+    for (const words of ["the README explains every option", "all tests pass and no TODO is left", "test that every link works", "git history has no merge commits", "every page has a title"]) expect(of(words)).toEqual({ words });
+    expect(of("bun test", "the README is up to date")).toEqual({ cmd: "bun test", words: "the README is up to date" });
+    expect(of(undefined, "rm -rf is never used")).toEqual({ words: "rm -rf is never used" }); // --condition is always words
+    expect(of("the docs are right", "no typos").words).toBe("the docs are right\nAnd: no typos");
+    expect(of()).toEqual({ words: undefined });
+    expect(() => of("bunn test")).toThrow(/"bunn" is not a command.*--condition/);
+  });
+  test("it is said in one line, and the reviewer's two lines are read strictly", () => {
+    expect(doneText({ until_cmd: "bun test", until_words: "docs are right" })).toBe("`bun test` passes, and a reviewer agrees that: docs are right");
+    expect(doneText({})).toContain("the goal is reached");
+    expect(noProgress("VERDICT: CHANGES\n**PROGRESS: NO**\nx")).toBe(true);
+    expect([noProgress("PROGRESS: YES"), noProgress("there is no PROGRESS: NOthing"), approved("PROGRESS: NO")]).toEqual([false, false, false]);
+  });
+  const isReview = (b: any) => /The first line of your answer is/.test(b.messages.at(-1).content);
+  const edit = (n: number): Reply => ({ tools: [{ name: "write_file", args: { path: "n.txt", content: "x".repeat(n) } }] });
+  test("the real program: a condition in plain words is judged after each round, and its findings go to the next one", async () => {
+    const m = fakeModel(["VERDICT: CHANGES\nPROGRESS: NO\nnothing there", "work", "say", "VERDICT: CHANGES\nPROGRESS: YES\nthe second line is missing", "work", "say", "VERDICT: APPROVE\nboth lines are there"].map((t, i) => (t === "work" ? edit(i) : { text: t })));
+    const w = world({ "n.txt": "" }, m), r = await w.run(["loop", "write a poem", "--until", "the poem in n.txt has two lines"]);
+    expect(r.all).toContain("Done when a reviewer agrees that: the poem in n.txt has two lines.");
+    expect(r.all).toContain("not yet: the second line is missing");
+    expect(r.all).toContain("reached in 2 rounds");
+    expect(r.code).toBe(0);
+    expect(m.calls.filter(isReview)).toHaveLength(3);
+    expect(said(m.calls[4])).toContain("the second line is missing");
+    expect((await w.run(["loop", "show", "1"])).out).toContain("done when a reviewer agrees that: the poem");
+    const { Database } = await import("bun:sqlite"), db = new Database(`${w.root}/.meelin/brain.db`);
+    expect(db.query("SELECT count(*) n FROM sessions WHERE role='reviewer' AND reflected=0").get()).toEqual({ n: 0 }); // passing findings are not learned
+    db.close();
+    m.stop();
+  }, 90_000);
+  test("the real program: with both, the reviewer looks only once the command passes; two reviews without progress end it", async () => {
+    const files = { "n.txt": "", "check.ts": `process.exit((await Bun.file("n.txt").text()).length ? 0 : (console.log("empty"), 1));\n` };
+    const no = { text: "VERDICT: CHANGES\nPROGRESS: NO\nit still does not rhyme" };
+    const m = fakeModel([{ text: "did nothing" }, edit(1), { text: "one" }, no, edit(2), { text: "two" }, no, { text: "too far" }]), w = world(files, m);
+    const r = await w.run(["loop", "write a poem", "--until", "bun check.ts", "--condition", "it rhymes"]);
+    expect(r.all).toContain("two reviews in a row saw no progress");
+    expect(r.all).toContain("it still does not rhyme");
+    expect(m.calls.filter(isReview)).toHaveLength(2);
+    expect(r.code).toBe(1);
+    m.stop();
+  }, 90_000);
+  test("the real program: a command that fails without a word gets a reviewer after three rounds", async () => {
+    let i = 0, reviews = 0;
+    const m = fakeModel([(b) => (isReview(b) ? { text: `VERDICT: CHANGES\nPROGRESS: ${++reviews === 1 ? "YES" : "NO"}\nstep ${reviews}` } : i++ % 2 ? { text: "done" } : edit(i))]);
+    const w = world({ "n.txt": "", "check.ts": "process.exit(1);\n" }, m), r = await w.run(["loop", "make it so", "--until", "bun check.ts"]);
+    expect(r.all).toContain("fails without saying why, and a reviewer sees no progress: step 2");
+    expect((await w.run(["loop", "show", "1"])).out).toContain("Round 6");
+    expect((await w.run(["loop", "show", "1"])).out).not.toContain("Round 7");
+    m.stop();
+  }, 90_000);
+  test("the real program: a mistyped command starts nothing", async () => {
+    const m = fakeModel(), w = world({}, m), r = await w.run(["loop", "fix", "--until", "bunn test"]);
+    expect(r.code).toBe(1);
+    expect(r.all).toContain('"bunn" is not a command');
+    expect((await w.run(["loop"])).out).toContain("no loops yet");
+    expect(m.calls).toHaveLength(0);
+    m.stop();
+  }, 30_000);
 });

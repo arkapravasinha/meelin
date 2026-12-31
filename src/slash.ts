@@ -25,7 +25,7 @@ export const SLASH: Slash[] = [
   { name: "compact", desc: "Shorten this conversation to a summary" },
   { name: "paste", desc: "Add the picture on the clipboard (or press Ctrl-V)" },
   { name: "picture", desc: "Open the last picture of this chat in full size" },
-  { name: "loop", args: "<goal> --until <command>", desc: "Work in rounds until a check passes", cli: ["loop"], bare: ["ls"] },
+  { name: "loop", args: "<goal> --until <command or condition>", desc: "Work in rounds until a command passes or your condition holds", cli: ["loop"], bare: ["ls"] },
   { name: "spec", args: "[new|approve|build|check]", desc: "Write a spec, approve it, build it", cli: ["spec"], bare: ["ls"] },
   { name: "pr", args: "[fix|checks|comments]", desc: "The pull request of this branch", cli: ["pr"], bare: ["view"] },
   { name: "diff", args: "[last|branch|<file>]", desc: "Changed files, and what changed in them", cli: ["diff"] },
@@ -123,7 +123,7 @@ export function options(name: string, before: string[], from: Sources): Option[]
       if (n === 1) return sub === "use-global" ? list("on", "off") : sub === "ls" ? [] : from.tools();
       return n === 2 && sub === "keep" ? list("global", "workspace") : [];
     case "skills": return n === 0 ? list("keep") : sub !== "keep" ? [] : n === 1 ? from.skills() : n === 2 ? list("global", "workspace") : [];
-    case "memory": return n ? [] : [{ value: "used", desc: "what the last answer was given, and why" }, { value: "show", desc: "one in full" }, { value: "edit", desc: "change its text" }, { value: "off", desc: "keep it, but do not use it" }, { value: "on" }, ...list("ls", "add", "forget", "export", "global", "promote")];
+    case "memory": return n ? [] : [{ value: "used", desc: "what the last answer was given, and why" }, { value: "show", desc: "one in full" }, { value: "edit", desc: "change its text" }, { value: "off", desc: "keep it, but do not use it" }, { value: "on" }, ...list("ls", "add", "forget", "export", "global", "promote", "keep")];
     case "jobs": return n ? [] : list("add", "run", "pause", "resume", "rm", "log", "explain");
     case "tasks": return n ? [] : list("ls", "add", "show", "move");
     case "resume": return n ? [] : from.chats?.() ?? [];

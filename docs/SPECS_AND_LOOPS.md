@@ -1,6 +1,6 @@
 # Specs and loops
 
-Two ways to give agents more than one request's worth of work. A **loop** is for a goal that a command can check. A **spec** is for something new that you want to agree on first.
+Two ways to give agents more than one request's worth of work. A **loop** is for a goal that can be checked, by a command or by a condition in your own words. A **spec** is for something new that you want to agree on first.
 
 Both work inside the chat too, as `/loop` and `/spec`. The chat then knows what was done, so you can ask about it, and `/undo` takes the changes back one round at a time. `/status` shows a spec that waits for your approval.
 
@@ -12,23 +12,28 @@ Both work inside the chat too, as `/loop` and `/spec`. The chat then knows what 
 
 ```
 meelin loop "Make every test pass" --until "bun test"
+meelin loop "Document the settings" --until "the README explains every option in src/config.ts"
+meelin loop "Clean up the API" --until "bun test" --condition "no function takes more than three arguments"
 meelin loop "Bring coverage of src/auth to 90%" --until "bun run coverage:check" --max 8 --budget 2
 meelin loop                            # all loops
 meelin loop show 3                     # what each round did
 ```
 
-Meelin runs the command. If it fails, an agent works one round, then the command runs again, until it passes. Every round starts with a clear head: the files hold the work, and only a few lines about the last rounds are passed on, so long loops do not get slower or more confused.
+`--until` takes a command or a condition in plain words. Meelin sees which it is and says so before it starts ("Done when …"). A sentence is never run as a command, and a mistyped command starts nothing. `--condition` is always plain words, in any language; next to a command, both have to hold.
+
+Meelin checks first. If it is not done, an agent works one round, then it checks again, until it holds. A command is run. A condition is judged by a reviewer that looks at the files itself; what is missing goes to the next round. Every round starts with a clear head: the files hold the work, and only a few lines about the last rounds are passed on, so long loops do not get slower or more confused.
 
 A loop ends when
 
-- the command passes (exit code 0 for `meelin loop`, 1 for all other endings),
+- the command passes and the condition holds (exit code 0 for `meelin loop`, 1 for all other endings),
 - `--max` rounds are used up (default 10),
 - `--budget` dollars are spent; it is checked between rounds, so the last round can go a little over,
 - two rounds in a row change nothing,
-- three rounds in a row end with the same error although files changed (times and line numbers do not count), or
+- three rounds in a row end with the same error although files changed (times and line numbers do not count),
+- two reviews in a row see no progress; a command that fails without printing anything gets such a review after every third round, or
 - you press Ctrl-C, or Stop on the Loops page.
 
-Without `--until`, a reviewer reads the work after each round and decides. A command is the better judge: use one if you can. Agents are told not to weaken the check, and Meelin lists test files that were changed on the way, so that you can look.
+Without either, a reviewer reads the work after each round and decides whether the goal is reached. A command is the better judge: a reviewer is a model, costs tokens each round, and can be wrong. Use a command for what a command can check. Agents are told not to weaken the check, and Meelin lists test files that were changed on the way, so that you can look.
 
 ## Specs
 
