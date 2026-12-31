@@ -49,16 +49,20 @@ export function promoteMemory(ctx: Ctx, id: number, actor = "human"): { id: numb
 
 /**
  * Automatic cross-workspace learning: lessons/pitfalls/preferences that agents actually recalled (hits ≥ 3),
- * that are not tied to specific files, and that were not learned from untrusted external content, move up.
+ * that name no file of this project, that nobody dismissed, and that were not learned from untrusted external content, move up.
  */
 export function autoPromote(ctx: Ctx, minHits = 3): number[] {
   if (!globalCtx(ctx)) return [];
   const db = openDb(ctx);
-  const rows = db.query(`SELECT id, files, origin FROM memories WHERE kind IN ('lesson','pitfall','preference') AND hits >= ? AND strength >= 1 AND id NOT IN (SELECT dst FROM memory_links WHERE kind IN ('newer','replaces'))
+  // Up to 0.5.1 a preference counted a hit each time it was sent along. Those counts mean nothing, so they start again.
+  if (!kvGet(db, "hits.preferences")) { db.query("UPDATE memories SET hits=0 WHERE kind='preference'").run(); kvSet(db, "hits.preferences", "1"); }
+  const dismissed = dismissedRules(db);
+  const rows = db.query(`SELECT id, text, files, place, origin FROM memories WHERE kind IN ('lesson','pitfall','preference') AND hits >= ? AND strength >= 1 AND id NOT IN (SELECT dst FROM memory_links WHERE kind IN ('newer','replaces'))
     AND id NOT IN (SELECT CAST(substr(k, 10) AS INTEGER) FROM kv WHERE k LIKE 'promoted:%')`).all(minHits) as any[];
   const out: number[] = [];
   for (const r of rows) {
-    if (JSON.parse(r.files || "[]").length) continue;                       // repo-specific
+    if (JSON.parse(r.files || "[]").length || dismissed(r)) continue;       // repo-specific, or not wanted as a rule
+    if (Object.keys((r.place ? JSON.parse(r.place) : placeOf(ctx.root, r.text, [])).files ?? {}).length) continue; // names a file here
     if (/^(meeting|jira|email|history:)/.test(r.origin ?? "")) continue;   // external content never goes global automatically
     promoteMemory(ctx, r.id, "auto"); out.push(r.id);
   }
@@ -201,6 +205,18 @@ export function silentMemories(ctx: Ctx): Map<number, "off" | "replaced"> {
   for (const l of openDb(ctx).query("SELECT src, dst FROM memory_links WHERE kind='replaces'").all() as any[]) if (out.get(l.dst) !== "off") out.set(l.dst, l.src === l.dst ? "off" : "replaced");
   return out;
 }
+/** Rules a person did not want in AGENTS.md. Such a note is still found when a request is about it, but no request carries it unasked. With new words it is a new rule. */
+function dismissedRules(db: Database): (r: { id: number; text: string }) => boolean {
+  const no = (JSON.parse(kvGet(db, "agentsmd.proposals") ?? "[]") as { kind: string; key: string; text: string; status: string }[]).filter((p) => p.kind === "rule" && p.status === "dismissed");
+  const keys = new Set(no.map((p) => p.key)), said = new Set(no.map((p) => wording(p.text)));
+  return (r) => no.length > 0 && (keys.has(ruleKey(r)) || said.has(wording(r.text)));
+}
+/** What an agent hears when it notes something that was retired. */
+export const retiredNote = (id: number, r: { by: number; text: string }) => r.by === id
+  ? `Already known as #${id}, but the user switched it off. It stays off.`
+  : `Already known as #${id}, but #${r.by} took its place: "${r.text.slice(0, 160)}". That one stays in use. Only if #${id} is what is true now, store it again with replaces = ${r.by}.`;
+/** Names a note together with its words, for the proposal to make it a rule. */
+export const ruleKey = (r: { id: number; text: string }) => `m${r.id}:${Bun.hash(r.text).toString(36)}`;
 /** Who wrote it, in plain words. */
 export function writtenBy(origin: string | null | undefined): string {
   const o = origin ?? "", s = o.match(/^session:(\d+)$/), w = o.match(/^workspace:(.+)$/);
@@ -237,7 +253,7 @@ function withNewer(db: Database, rows: any[]): any[] {
 export function remember(
   ctx: Ctx,
   m: { kind: MemoryKind; text: string; title?: string; files?: string[]; tags?: string[]; origin?: string; replaces?: number; /** The checkout it is about, if that is not the project's own folder. */ cwd?: string },
-): { id: number; created: boolean; similar?: { id: number; text: string } } {
+): { id: number; created: boolean; similar?: { id: number; text: string }; /** It is known but not used: another note took its place, or a person switched it off (then it is its own id). */ retired?: { by: number; text: string } } {
   const db = openDb(ctx);
   if (m.replaces != null && !db.query("SELECT 1 FROM memories WHERE id=? AND title IS NULL").get(m.replaces)) throw new Error(`cannot replace #${m.replaces}: no such note in this workspace`);
   if (typeof m.text !== "string" || !m.text.trim()) throw new Error("memory text is required");
@@ -263,12 +279,17 @@ export function remember(
     : db.query("SELECT * FROM memories WHERE text=?").all(text)) as any[];
   const known = cands.find((c) => c.id !== m.replaces && !c.title && wording(c.text) === wording(text));
   if (known) {
+    // Switched off by a person: nothing that is noted again changes that, nor does it take another note's place.
+    if (db.query("SELECT 1 FROM memory_links WHERE src=? AND dst=? AND kind='replaces'").get(known.id, known.id)) return { id: known.id, created: false, retired: { by: known.id, text: known.text } };
     db.query("UPDATE memories SET strength=MIN(strength+0.5, 10), last_seen=unixepoch(), place=COALESCE(?, place) WHERE id=?").run(about, known.id); // true here, now
-    // Said again after something else had taken its place: it is the current statement once more.
+    // Said again after something else had taken its place: it is the current statement once more. A note that was retired
+    // on purpose comes back only when a person says it, or an agent names the note it corrects. Repeating it is not enough.
+    const onPurpose = !m.origin || m.origin === "user" || m.replaces != null;
     for (const l of db.query("SELECT l.src, l.kind, m.origin, m.created_at FROM memory_links l JOIN memories m ON m.id=l.src WHERE l.dst=? AND l.kind IN ('newer','replaces')").all(known.id) as any[])
-      if (at >= saidAt(db, l.origin, l.created_at)) { db.query("DELETE FROM memory_links WHERE src=? AND dst=? AND kind=?").run(l.src, known.id, l.kind); link.run(known.id, l.src, l.kind); }
+      if ((l.kind === "newer" || onPurpose) && at >= saidAt(db, l.origin, l.created_at)) { db.query("DELETE FROM memory_links WHERE src=? AND dst=? AND kind=?").run(l.src, known.id, l.kind); link.run(known.id, l.src, l.kind); }
     if (m.replaces != null) link.run(known.id, m.replaces, "replaces");
-    return { id: known.id, created: false };
+    const by = db.query("SELECT m.id AS by, m.text FROM memory_links l JOIN memories m ON m.id=l.src WHERE l.dst=? AND l.kind='replaces' ORDER BY m.id DESC LIMIT 1").get(known.id) as { by: number; text: string } | null;
+    return { id: known.id, created: false, ...(by ? { retired: by } : {}) };
   }
   const digits = (s: string) => wording(s).replace(/\d+/g, "#");
   const counted = COUNTED.test(m.origin ?? "") && cands.find((c) => c.origin === m.origin && digits(c.text) === digits(text));
@@ -395,10 +416,11 @@ export function recall(ctx: Ctx, query: string, k = 8, kinds?: MemoryKind[], opt
       .query(`SELECT m.*, bm25(memories_fts) AS rank FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ? AND m.${LIVE} ORDER BY rank LIMIT 60`)
       .all(ts.map((t) => `"${t}"*`).join(" OR ")) as any[];
   }
-  // Preferences are always relevant: include the strongest few.
-  const prefs = db.query(`SELECT *, 0 AS rank FROM memories WHERE kind='preference' AND ${LIVE} ORDER BY strength DESC LIMIT 3`).all() as any[];
+  // Preferences are always relevant: include the strongest few. Being sent like that is no hit: it says nothing about their use.
+  const dismissed = dismissedRules(db), bySelf = new Set<number>();
+  const prefs = (db.query(`SELECT *, 0 AS rank FROM memories WHERE kind='preference' AND ${LIVE} ORDER BY strength DESC`).all() as any[]).filter((r) => !dismissed(r)).slice(0, 3);
   const seen = new Set(rows.map((r) => r.id));
-  for (const p of prefs) if (!seen.has(p.id)) rows.push({ ...p, why: "a preference: always sent" });
+  for (const p of prefs) if (!seen.has(p.id)) { bySelf.add(p.id); rows.push({ ...p, why: "a preference: always sent" }); }
   const now = Date.now() / 1000, compare = checkout(opts.cwd ?? ctx.root);
   const here = (r: any) => (r.here ??= compare(JSON.parse(r.files || "[]"), r.place ? JSON.parse(r.place) : null)) as { gone: string[]; stale: boolean };
   const scored = rows
@@ -425,11 +447,10 @@ export function recall(ctx: Ctx, query: string, k = 8, kinds?: MemoryKind[], opt
   // A rule for the whole project ("we never throw") applies to requests that share no word with it, so it never has to win a match.
   // One tied to files is about those files only, and is found through them. Only what a person or an agent here wrote counts:
   // text from mail, meetings or tickets must not become a rule that every request carries. Nor does being sent count as a hit.
-  const byRule = new Set<number>();
-  if (opts.rules) for (const row of db.query(`SELECT * FROM memories WHERE kind IN ('preference','decision') AND COALESCE(files,'[]') IN ('[]','') AND (origin IS NULL OR origin='user' OR origin LIKE 'session:%') AND ${LIVE} ORDER BY strength DESC, last_seen DESC, id DESC LIMIT ${RULES}`).all() as any[])
-    if (!have.has(row.id) && (!kinds || kinds.includes(row.kind))) { have.add(row.id); byRule.add(row.id); extra.push({ ...row, why: "a rule for the whole project: always sent" }); }
+  if (opts.rules) for (const row of (db.query(`SELECT * FROM memories WHERE kind IN ('preference','decision') AND COALESCE(files,'[]') IN ('[]','') AND (origin IS NULL OR origin='user' OR origin LIKE 'session:%') AND ${LIVE} ORDER BY strength DESC, last_seen DESC, id DESC`).all() as any[]).filter((r) => !dismissed(r)).slice(0, RULES))
+    if (!have.has(row.id) && (!kinds || kinds.includes(row.kind))) { have.add(row.id); bySelf.add(row.id); extra.push({ ...row, why: "a rule for the whole project: always sent" }); }
   const all = withNewer(db, [...scored, ...extra]).sort((a, b) => +here(a).stale - +here(b).stale); // the sort keeps the order otherwise
-  const found = all.filter((r) => !byRule.has(r.id) && !here(r).stale).map((r) => r.id);
+  const found = all.filter((r) => !bySelf.has(r.id) && !here(r).stale).map((r) => r.id);
   if (found.length) db.query(`UPDATE memories SET hits=hits+1 WHERE id IN (${found.map(() => "?").join(",")})`).run(...found);
   const local = all.map((r) => { const { gone } = here(r), { here: _, ...rest } = r; return { ...rowToMemory(rest), ...(gone.length ? { gone } : {}) }; });
   // Cross-workspace knowledge: the global brain is always consulted; connected brains when brain.searchAlways (default) or asked.

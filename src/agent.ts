@@ -203,7 +203,7 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
 
   const tracer = new Tracer(ctx, sessionId);
   const runSpan = tracer.start("run", { role, model: `${model.provider}/${model.model}` });
-  const guard = new LoopGuard();
+  let guard = new LoopGuard(), stuck = ""; // stuck: why the agent may only write its last words now
   let tools = await allTools(ctx);
   const env: ToolEnv = { ctx, cwd, sessionId, taskId: opts.taskId, role, filesRead: new Set(), filesWritten: new Set(), active: new Set(), ask: opts.ask, readonly, purse, depth: opts.depth ?? 0, signal: opts.signal, send, thread: opts.depth ? undefined : opts.threadId ?? CHAT, prompt: opts.prompt };
   const clientTools = new Map((opts.clientTools ?? []).map((t) => [t.name, t]));
@@ -250,7 +250,7 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
   /** What the user wrote meanwhile becomes part of the conversation. */
   const steer = () => {
     const words = opts.inbox?.splice(0) ?? [];
-    if (words.length) { say({ role: "user", content: words.join("\n\n") }); send({ type: "CUSTOM", name: "steered", value: { text: words.join("\n\n") } }); }
+    if (words.length) { guard = new LoopGuard(); stuck = ""; say({ role: "user", content: words.join("\n\n") }); send({ type: "CUSTOM", name: "steered", value: { text: words.join("\n\n") } }); }
     return words.length > 0;
   };
   const shorten = async (window: number) => {
@@ -296,6 +296,7 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
       tokensIn += r.usage.in; tokensOut += r.usage.out; tokensCached += r.usage.cached ?? 0;
 
       const messageId = `m-${sessionId}-${step}`;
+      if (stuck) r.toolCalls = [];
       if (r.text && r.toolCalls.length) {
         send({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
         send({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: r.text });
@@ -306,7 +307,7 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
       record(assistant);
       send({ type: "STEP_FINISHED", stepName: `step-${step}` });
 
-      if (!r.toolCalls.length && !r.text.trim() && emptyNudges < 2 && step < maxSteps - 1) {
+      if (!r.toolCalls.length && !r.text.trim() && !stuck && emptyNudges < 2 && step < maxSteps - 1) {
         // Empty turn (common with reasoning models that spend the budget thinking): never accept silence as an answer.
         emptyNudges++;
         const nudge: Msg = { role: "user", content: "[Meelin] Your last reply was empty. Continue the task: call the next tool, or if you are done, write the final answer for the user." };
@@ -320,6 +321,11 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
           if (r.text) { send({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" }); send({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: r.text }); send({ type: "TEXT_MESSAGE_END", messageId }); }
           steer();
           continue;
+        }
+        if (stuck) {
+          finalText = `⚠ STOPPED — ${stuck} The work is not finished.\n\n${r.text.trim() || "The agent did not say why. Tell it what to try, or have a look yourself."}`;
+          verified = false;
+          break;
         }
         // This run removed or renamed something that the project instructions still name: whoever did it knows best how to fix the text.
         if (keepsGuides && edits && !staleAsked && step < maxSteps - 1) {
@@ -398,13 +404,14 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
         result = result.replace(/\[\[image:([A-Za-z0-9+/=]+)\]\]/g, (_, b64) => { images.push(b64); return "(screenshot attached below)"; });
         if (planOnly && toolOk) result += " That update used a whole model call. Send the next one together with your next tool call.";
         const nudge = guard.observe(call.name, call.args, result);
-        if (nudge) { result += `\n\n${nudge}`; send({ type: "CUSTOM", name: "loop_guard", value: { nudge } }); }
+        if (nudge) { result += `\n\n${nudge.nudge}`; send({ type: "CUSTOM", name: "loop_guard", value: nudge }); if (nudge.stop) stuck = nudge.nudge; }
         const tm: Msg = { role: "tool", tool_call_id: call.id, name: call.name, content: result };
         messages.push(tm);
         record(tm);
         send({ type: "TOOL_CALL_RESULT", messageId: `${messageId}-${call.id}`, toolCallId: call.id, content: result.slice(0, 4000), role: "tool" });
         if (images.length) pendingImages.push(...images);
       }
+      if (stuck) say({ role: "user", content: `[Meelin — automatic, not from the user]\n${stuck} Stop working on it: tool calls are not run any more. Tell the user in a few sentences what you tried, what you think the cause is, and the one thing you need from them to go on.` });
       if (pendingImages.length) {
         const im: Msg = { role: "user", content: SCREENSHOT, images: pendingImages.splice(0) };
         messages.push(im);

@@ -6,7 +6,7 @@ import { openDb, emit } from "./db";
 import type { ToolSpec } from "./providers";
 import { looksBlocked, shellSandboxArgv, shellSandboxed } from "./sandbox";
 import { search, formatHits, terms } from "./search";
-import { recall, remember, formatMemories, searchBrains, MEMORY_KINDS } from "./brain";
+import { recall, remember, formatMemories, searchBrains, retiredNote, MEMORY_KINDS } from "./brain";
 
 export type Capability = "read" | "write" | "exec" | "net";
 
@@ -399,6 +399,7 @@ export const BUILTIN: Tool[] = [
     },
     async run(a, env) {
       const r = remember(env.ctx, { kind: a.kind, text: a.text, files: a.files, replaces: a.replaces, origin: `session:${env.sessionId}`, cwd: env.cwd });
+      if (r.retired) return retiredNote(r.id, r.retired);
       return !r.created ? `Already known: #${r.id}.` : `Remembered #${r.id}.${a.replaces != null ? ` It replaces #${a.replaces}.` : r.similar ? ` A similar older note stays: #${r.similar.id} "${r.similar.text.slice(0, 160)}". The new one is shown first from now on; nothing more to do.` : ""}`;
     },
   },

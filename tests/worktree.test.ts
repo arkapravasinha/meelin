@@ -31,7 +31,10 @@ test("a worktree is made next to the project, listed, compared and removed; the 
     expect(() => removeTree(ctx, "fix/login")).toThrow(/2 changed files are not committed/);
     rmSync(join(t.path, "new file.txt")); rmSync(join(t.path, ".env"));
     expect(() => removeTree(ctx, listTrees(ctx)[0].branch)).toThrow(/project itself/);
-    removeTree(ctx, "fix/login");
+    mkdirSync(join(t.path, ".meelin")); writeFileSync(join(t.path, ".meelin/note"), "x"); // Meelin's own folder, not ignored here
+    expect(listTrees(ctx).find((x) => x.branch === "fix/login")!.changed).toBe(0);
+    expect(() => removeTree(ctx, "fix/login")).toThrow(/--force/);
+    removeTree(ctx, "fix/login", true);
     expect(existsSync(t.path)).toBe(false);
     expect(git(ctx.root, "branch", "--list", "fix/login")).toContain("fix/login");
     for (const bad of ["", "--force", "a b", "../x"]) expect(() => addTree(ctx, bad)).toThrow(/no good branch name/);

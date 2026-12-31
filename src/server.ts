@@ -410,7 +410,7 @@ async function route(ctx: Ctx, req: Request, url: URL, p: string): Promise<Respo
     }
     if (p === "/api/agents-md/update" && m === "POST") return json(A.writeGuides(ctx, A.planGuides(ctx, { force: !!(await body() as any)?.force }), "human"));
     const pm = p.match(/^\/api\/agents-md\/proposals\/(\d+)$/);
-    if (pm && m === "POST") { const b: any = await body(); try { A.decideProposal(ctx, +pm[1], !!b.accept, b.text); return json({ ok: true }); } catch (e: any) { return json({ error: e.message }, 400); } }
+    if (pm && m === "POST") { const b: any = await body(); try { A.decideProposal(ctx, +pm[1], !!b.accept, b.text, !!b.off); return json({ ok: true }); } catch (e: any) { return json({ error: e.message }, 400); } }
   }
 
   // MCP client registry

@@ -24,7 +24,8 @@ A loop ends when
 - the command passes (exit code 0 for `meelin loop`, 1 for all other endings),
 - `--max` rounds are used up (default 10),
 - `--budget` dollars are spent; it is checked between rounds, so the last round can go a little over,
-- two rounds in a row change nothing, or
+- two rounds in a row change nothing,
+- three rounds in a row end with the same error although files changed (times and line numbers do not count), or
 - you press Ctrl-C, or Stop on the Loops page.
 
 Without `--until`, a reviewer reads the work after each round and decides. A command is the better judge: use one if you can. Agents are told not to weaken the check, and Meelin lists test files that were changed on the way, so that you can look.

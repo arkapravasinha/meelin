@@ -1,7 +1,8 @@
 /**
  * Loops: the same goal again and again, each round with a clear head, until a check passes. The check is a command, or a
  * reviewer who reads the work. What earlier rounds did is handed on in a few lines, so the context stays small. A loop
- * ends when the check passes, after the last round, at the budget, or when two rounds in a row change nothing.
+ * ends when the check passes, after the last round, at the budget, when two rounds in a row change nothing, or when
+ * the same error comes back three times although files change.
  */
 import { runAgent, type AgUiEvent, type RunOpts } from "./agent";
 import type { Ctx } from "./config";
@@ -37,14 +38,15 @@ export async function runLoop(ctx: Ctx, o: LoopOpts): Promise<{ id: number; stat
     if (r.usage?.cost == null) unknown = true; else cost += r.usage.cost;
     return r;
   };
-  const check = async (last?: Round): Promise<{ ok: boolean; out: string }> => {
-    if (o.until) { const v = await runVerify(o.until, ctx.root, o.signal, ctx); return { ok: v.ok, out: `\`${o.until}\` ended with exit ${v.code}\n${v.tail}` }; }
+  const check = async (last?: Round): Promise<{ ok: boolean; out: string; key?: string }> => {
+    if (o.until) { const v = await runVerify(o.until, ctx.root, o.signal, ctx); return { ok: v.ok, out: `\`${o.until}\` ended with exit ${v.code}\n${v.tail}`, key: v.key }; }
     const r = await run({ role: "reviewer", prompt: `Is this goal fully reached in the workspace as it is now? Look at the files and run the checks yourself; do not rely on what is claimed. Do not change anything.\n\nGoal:\n${o.goal}\n\nWhat the last round claims:\n${last?.summary ?? "-"}` });
     return { ok: r.status === "ok" && approved(r.text), out: r.text || r.error || "no answer" };
   };
 
   try {
-    let now = o.until ? await check() : { ok: false, out: "" };
+    let now: Awaited<ReturnType<typeof check>> = o.until ? await check() : { ok: false, out: "" };
+    const keys: string[] = []; // what the check said after each round; empty when it says nothing
     if (now.ok) return end("done", `\`${o.until}\` passes already: nothing to do`);
     for (let n = 1; n <= max; n++) {
       if (o.signal?.aborted) return end("stopped", "stopped by the user");
@@ -66,8 +68,10 @@ export async function runLoop(ctx: Ctx, o: LoopOpts): Promise<{ id: number; stat
         const tests = [...new Set(rounds.flatMap((x) => x.files).filter((f) => TESTS.test(f)))];
         return end("done", `reached in ${n} round${n > 1 ? "s" : ""}${tests.length ? `. Tests were changed on the way, have a look: ${tests.join(", ")}` : ""}`);
       }
-      const two = rounds.slice(-2);
+      keys.push(now.key ?? "");
+      const two = rounds.slice(-2), three = keys.slice(-3);
       if (two.length === 2 && two.every((x) => !x.files.length) && two[0].check === two[1].check) return end("stopped", "two rounds in a row changed nothing");
+      if (three.length === 3 && three[0] && three.every((k) => k === three[0])) return end("stopped", "three rounds in a row ended with the same error, so more rounds would not help. Look at it, then start again with a hint in the goal");
     }
     return end("stopped", `not reached after ${max} rounds`);
   } catch (e: any) { return end("stopped", String(e?.message ?? e)); }

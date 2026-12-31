@@ -18,7 +18,7 @@ export function listTrees(ctx: Ctx): Tree[] {
     const get = (k: string) => block.match(new RegExp(`^${k} (.*)$`, "m"))?.[1]?.trim() ?? "", path = get("worktree");
     if (!path || /^bare$/m.test(block) || !existsSync(path)) return [];
     const task = tasks.find((t) => real(t.worktree!) === real(path))?.id;
-    return [{ path, branch: get("branch").replace("refs/heads/", ""), commit: get("HEAD").slice(0, 7), main: i === 0, here: real(path) === here, changed: (git(path, "status", "--porcelain") ?? "").split("\n").filter(Boolean).length, ...(task ? { task } : {}) }];
+    return [{ path, branch: get("branch").replace("refs/heads/", ""), commit: get("HEAD").slice(0, 7), main: i === 0, here: real(path) === here, changed: (git(path, "status", "--porcelain", "--", ".", ":(exclude).meelin") ?? "").split("\n").filter(Boolean).length, ...(task ? { task } : {}) }];
   });
 }
 
@@ -57,7 +57,7 @@ export function removeTree(ctx: Ctx, which: string, force = false): Tree {
   if (t.changed) throw new Error(`${t.changed} changed file${t.changed > 1 ? "s are" : " is"} not committed in ${t.path}. Commit or discard first`);
   const notes = notesIn(t.path);
   if (notes && !force) throw new Error(`Meelin has ${notes} memories of its own in ${t.path}, and they would be deleted. Keep them by leaving it, or add --force`);
-  run(ctx.root, "worktree", "remove", t.path);
+  run(ctx.root, "worktree", "remove", ...(force ? ["--force"] : []), t.path); // forced or not, changed files were ruled out above
   return t;
 }
 function notesIn(path: string): number {

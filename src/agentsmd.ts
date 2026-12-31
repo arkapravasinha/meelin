@@ -21,6 +21,7 @@ import { chatJson, resolveModel } from "./providers";
 import { redactKnownSecrets, looksSecret } from "./secrets";
 import { safePath, type Tool, type ToolEnv } from "./tools";
 import { decide } from "./approvals";
+import { getMemory, ruleKey, switchMemory } from "./brain";
 
 export const FILE = "AGENTS.md", REF_DIR = "docs/agents";
 const refPath = (dir: string) => `${REF_DIR}/${dir}.md`;
@@ -259,7 +260,7 @@ export function collectProposals(ctx: Ctx, maxOpen = 8): number {
   const rows = openDb(ctx).query("SELECT id, kind, text FROM memories WHERE title IS NULL AND tags NOT LIKE '%auto-mined%' AND id NOT IN (SELECT dst FROM memory_links WHERE kind IN ('newer','replaces')) AND (kind IN ('preference','decision') OR (kind='pitfall' AND hits>=2)) ORDER BY strength DESC, id LIMIT 100").all() as any[];
   for (const m of rows) {
     if (listProposals(ctx).length >= maxOpen) return n;
-    if (proposeRule(ctx, { text: m.text, source: `memory #${m.id}`, key: `m${m.id}:${Bun.hash(m.text).toString(36)}` })) n++;
+    if (proposeRule(ctx, { text: m.text, source: `memory #${m.id}`, key: ruleKey(m) })) n++;
   }
   const known = parseBlock(readFileSync(join(ctx.root, FILE), "utf8"))!.purposes;
   for (const f of scan(ctx, ctx.root).features) {
@@ -275,8 +276,11 @@ export function collectProposals(ctx: Ctx, maxOpen = 8): number {
   return n;
 }
 
-/** Only called for humans (CLI, dashboard). `text` lets them reword it first. */
-export function decideProposal(ctx: Ctx, id: number, accept: boolean, text?: string): void {
+/**
+ * Only called for humans (CLI, dashboard). `text` lets them reword it first. A dismissed rule is no longer sent with every
+ * request; `off` also switches the note behind it off. Returns the number of that note, if there is one.
+ */
+export function decideProposal(ctx: Ctx, id: number, accept: boolean, text?: string, off = false): number | undefined {
   const ps = load(ctx), p = ps.find((x) => x.id === id && x.status === "open");
   if (!p) throw new Error(`No open proposal #${id}`);
   if (accept) {
@@ -291,6 +295,10 @@ export function decideProposal(ctx: Ctx, id: number, accept: boolean, text?: str
   }
   p.status = accept ? "accepted" : "dismissed";
   save(ctx, ps);
+  const note = Number(/^memory #(\d+)$/.exec(p.source)?.[1]) || undefined;
+  if (!note || !getMemory(ctx, note)) return;
+  if (!accept && off) switchMemory(ctx, note, false);
+  return note;
 }
 
 /* ------------------------------------------------------------------ stale references in the human part */

@@ -761,7 +761,7 @@ async function main() {
         for (const g of s.files) console.log(`${g.path.padEnd(40)} ${mark[g.state]}`);
         for (const x of s.stale) console.log(`${c.y("!")} ${x.path} mentions ${x.ref}: ${x.why}`);
         for (const p of s.proposals) console.log(`${c.b(`#${p.id}`)} ${p.kind === "rule" ? "rule" : `describe ${p.dir}/`}: ${p.text} ${c.d(`(${p.source})`)}`);
-        if (s.proposals.length) console.log(c.d("meelin agents accept <id> [better wording] · meelin agents dismiss <id>"));
+        if (s.proposals.length) console.log(c.d("meelin agents accept <id> [better wording] · meelin agents dismiss <id> [--off: agents never get it]"));
         if (sub === "check" && (s.stale.length || s.files.some((g) => g.state === "update" || g.state === "create"))) process.exitCode = 1;
         return;
       }
@@ -776,8 +776,11 @@ async function main() {
         return wrote(A.writeGuides(ctx, plan, "human"));
       }
       if (sub === "update") return wrote(A.writeGuides(ctx, A.planGuides(ctx, { force: !!f.force }), "human"));
-      if (sub === "accept" || sub === "dismiss") { A.decideProposal(ctx, Number(id), sub === "accept", words.join(" ") || undefined); return console.log(sub === "accept" ? `${c.g("✓")} added to AGENTS.md` : "dismissed"); }
-      return console.log("usage: meelin agents [status|check|init [--no-references] [--no-model] [--yes]|update [--force]|accept <id> [text]|dismiss <id>]");
+      if (sub === "accept" || sub === "dismiss") {
+        const note = A.decideProposal(ctx, Number(id), sub === "accept", words.join(" ") || undefined, !!f.off);
+        return console.log(sub === "accept" ? `${c.g("✓")} added to AGENTS.md` : !note ? "dismissed" : f.off ? `dismissed, and note #${note} is switched off ${c.d(`(back on: meelin memory on ${note})`)}` : `dismissed: agents get note #${note} only when a request is about it ${c.d(`(never again: meelin memory off ${note})`)}`);
+      }
+      return console.log("usage: meelin agents [status|check|init [--no-references] [--no-model] [--yes]|update [--force]|accept <id> [text]|dismiss <id> [--off]]");
     }
     case "study": {
       if (f.all) return studyAll(ctx, (r) => console.log(`studied ${r.folders.length} folders, ${r.histories.length} histories, +${r.memories} memories${r.failed ? ` · ${r.failed} failed, retried later` : ""}${r.done ? " · done" : ""}`));
