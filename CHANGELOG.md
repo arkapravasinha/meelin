@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 (2026-12-31)
+
+### New
+
+- Loops end on a command or a condition in plain words, and notes reach other projects only when you say so (a2289fa)
+
+### Fixed and improved
+
+- Corrections stay, project notes stay in their project, dismissed rules are not sent along, and repeated failures stop the work (dd6f1b2)
+
 ## 0.5.1 (2026-12-31)
 
 ### Fixed and improved

@@ -1,6 +1,6 @@
 {
   "name": "meelin",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Meelin, a local coding agent harness that remembers your codebase: any model, project memory, code graph, task board and approvals.",
   "keywords": ["ai", "coding-agent", "agent", "cli", "llm", "mcp", "ollama", "memory", "code-search"],
   "homepage": "https://github.com/arkapravasinha/meelin#readme",
