@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 (2026-12-31)
+
+### Fixed and improved
+
+- Notes keep the real commit, and files in the top folder count when the branch changes (afcebca)
+
 ## 0.5.0 (2026-12-30)
 
 ### New
