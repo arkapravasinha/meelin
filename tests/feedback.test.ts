@@ -1,5 +1,8 @@
 /** Reported by people who tried Meelin: corrections that flip back, notes that leave their project, dismissed rules, and going round in circles. */
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { call, makeCtx, scriptModel } from "./helpers";
 import { fakeModel, said, world, type Reply } from "./world";
 import { runAgent, type AgUiEvent } from "../src/agent";
@@ -9,8 +12,14 @@ import type { Ctx } from "../src/config";
 import { openDb } from "../src/db";
 import { approved, doneText, doneWhen, noProgress } from "../src/loop";
 import { personOnly } from "../src/approvals";
+import { setChatOverride } from "../src/providers";
 import { failureKey, LoopGuard } from "../src/trace";
 import { allTools } from "../src/tools";
+
+// All test files share one process and one Meelin home. These tests put notes there, so they get their own.
+const sharedHome = process.env.MEELIN_HOME;
+beforeAll(() => { process.env.MEELIN_HOME = mkdtempSync(join(tmpdir(), "meelin-feedback-")); });
+afterAll(() => { process.env.MEELIN_HOME = sharedHome; setChatOverride(null); });
 
 const texts = (c: Ctx, q: string, rules = false) => recall(c, q, 8, undefined, { external: false, rules }).filter((m) => m.scope !== "global").map((m) => m.text);
 const session = (c: Ctx) => `session:${(openDb(c).query("INSERT INTO sessions(role, model, prompt, started_at) VALUES('default','m','p',unixepoch()+60) RETURNING id").get() as any).id}`;
