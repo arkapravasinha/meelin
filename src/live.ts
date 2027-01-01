@@ -124,7 +124,7 @@ export class LivePrinter {
   /** Show what is being typed in place of the status line. */
   typing(s: string) { this.typed = s; this.draw(); }
   /** The user sent something to the working agent. */
-  told(s: string) { this.typed = ""; this.note(`  + you: ${short(s, 200)}`, this.c.cy); }
+  told(s: string, later = false) { this.typed = ""; this.note(later ? `  ${short(s, 200)} runs after this answer` : `  + you: ${short(s, 200)}`, this.c.cy); }
 
   /** An empty status means the model is thinking. */
   private set(s: string) { if (s !== this.status || !this.since) { this.status = s; this.since = Date.now(); } this.draw(); }

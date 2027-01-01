@@ -11,6 +11,7 @@
  * An approval is for exact code: a fingerprint of the files and permissions is kept in the brain and checked before every
  * run. A tool whose files were changed on disk does not run until a person has seen and approved the new code.
  */
+import { linePatch } from "./diff";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, platform } from "node:os";
 import { join } from "node:path";
@@ -90,6 +91,9 @@ export function staticGate(p: ToolProposal): GateReport {
     if (cap === "exec" && p.language === "sh") continue;
     if (res.some((re) => re.test(code)) && !p.capabilities.includes(cap)) problems.push(`code appears to use "${cap}" but does not declare it`);
   }
+  // An approval is for the code of the tool. What it loads from the project can change later without anybody being asked.
+  const outside = { ts: /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'`](?:\.{1,2}\/|\/)[^"'`]*|\b(?:import|require)\s*\(\s*(?!["'`])[^)\s]/, py: /\bsys\.path\b|\bspec_from_file_location\b|\brunpy\b|\bexec\s*\(\s*(?:open|compile)\b|\b(?:__import__|import_module)\s*\(\s*(?!["'])/, sh: /(?:^|[;&|]\s*|\n\s*)(?:source|\.)\s+\S+/ }[p.language as "ts" | "py" | "sh"]?.exec(code);
+  if (outside) problems.push(`it loads code from outside itself ("${outside[0].trim().slice(0, 60)}"): that could change after the approval. Put the code it needs into the tool`);
   if (p.language === "sh" && SH_WRITE.test(code) && !p.capabilities.includes("write")) problems.push('code appears to use "write" but does not declare it');
   if (p.language === "sh" && !p.capabilities.includes("exec")) warnings.push("shell tools run programs; consider declaring exec");
   return { ok: problems.length === 0, problems, warnings };
@@ -151,12 +155,14 @@ export async function execTool(
   const proc = Bun.spawn(argv, { cwd, env: { ...scrubbedEnv(), ...argEnv, MEELIN_ARGS: JSON.stringify(a), MEELIN_TOOL: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   proc.stdin.write(JSON.stringify(args ?? {}));
   proc.stdin.end();
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  let late = false;
+  const timer = setTimeout(() => { late = true; proc.kill(); }, timeoutMs);
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   const code = await proc.exited;
   clearTimeout(timer);
-  const text = (out + (code !== 0 && err ? `\n[stderr] ${err}` : "")).slice(0, 30_000);
-  return { ok: code === 0, out: text, ms: Math.round(performance.now() - t0) };
+  // A script can fail half way and still end with 0: its error text is passed on, so that nobody takes the output for complete.
+  const text = (out.slice(0, 26_000) + (late ? `\n[stopped after ${Math.round(timeoutMs / 1000)} s: this is not complete]` : "") + (err.trim() ? `\n[stderr${code === 0 ? ", although it ended without an error" : ""}] ${err.slice(0, 4000)}` : code !== 0 && !late ? `\n[ended with error code ${code}]` : "")) || "(it ended without an error and printed nothing)";
+  return { ok: code === 0 && !late, out: text, ms: Math.round(performance.now() - t0) };
 }
 
 /* ------------------------------------------------------------------ approval is for exact code */
@@ -188,6 +194,12 @@ function prints(at: Ctx, row: any): Prints {
   return out;
 }
 const savePrints = (at: Ctx, name: string, p: Prints) => openDb(at).query("UPDATE forged_tools SET prints=? WHERE name=?").run(JSON.stringify(p), name);
+/** A copy of the code that is approved, kept in the brain: when the file on disk is changed later, a person can see what. */
+function keepApproved(at: Ctx, row: any) {
+  const spec = JSON.parse(row.spec), print = prints(at, row)[row.version], key = `forge.approved.${row.name}`, db = openDb(at), dir = join(toolsDir(at), row.name);
+  if (row.status !== "active" || (JSON.parse(kvGet(db, key) ?? "{}").print === print) || !matches(dir, spec, print)) return;
+  kvSet(db, key, JSON.stringify({ print, version: row.version, code: readFileSync(join(dir, `run.${EXT[spec.language as keyof typeof EXT]}`), "utf8") }));
+}
 const matches = (dir: string, spec: any, print: string | undefined) => { try { return !!print && fingerprint(dir, spec) === print; } catch { return false; } };
 const CHANGED = (name: string) => `The code of ${name} was changed on disk after it was approved, so it does not run. A person can look at it and approve it: meelin forge approve ${name}`;
 
@@ -321,11 +333,12 @@ export async function forgeTool(ctx: Ctx, p: ToolProposal): Promise<{ name: stri
       title: `Approve forged tool: ${p.name} v${version}`,
       body: `**${p.description}**\n\nCapabilities: \`${p.capabilities.join(", ")}\`\nAuthor: ${p.author ?? "?"}\nSandboxed tests: ${tests.sandboxed ? "yes" : "NO (no OS sandbox available)"}\n\n` +
         `Tests:\n${tests.results.map((r) => `- ${r.ok ? "✅" : "❌"} ${JSON.stringify(r.args)} (${r.ms}ms)`).join("\n")}\n\n` +
-        "```" + p.language + "\n" + p.code.slice(0, 6000) + "\n```\n\nApprove: `meelin forge approve " + p.name + "` or the Forge tab.",
+        (waiting ? "Changes:\n```diff\n" + toolDiff(ctx, p.name).patch.slice(0, 6000) + "\n```\n\nThe whole code:\n" : "") + "```" + p.language + "\n" + p.code.slice(0, 6000) + "\n```\n\nApprove: `meelin forge approve " + p.name + "` or the Forge tab.",
       status: "review", auto: 0, source: "agent", labels: ["forge", "approval"], external_ref: `forge-approve:${p.name}:v${version}`,
     });
   }
   emit(db, `forge.${status}`, { name: p.name, version });
+  if (status === "active") keepApproved(ctx, toolRow(ctx, p.name));
   const next = {
     active: "Tool is live and loaded. Call it by name in your next step.",
     pending: `Tests passed. Waiting for human approval (capabilities beyond read, or no sandbox).${waiting ? ` Version ${own.version} stays in use until then.` : ""}`,
@@ -368,6 +381,7 @@ export function setToolStatus(ctx: Ctx, name: string, status: "active" | "reject
   // The decision is made: its approval card is finished.
   if (status !== "disabled") closeCard(ctx, name);
   emit(openDb(ctx), `forge.${status}`, { name });
+  if (status === "active") keepApproved(t.at, toolRow(t.at, name));
   if (status === "active" && t.home === "workspace" && ctx.config.forge.keepIn === "global" && globalCtx(ctx)) moveTool(ctx, name, "global");
 }
 
@@ -375,7 +389,7 @@ export function setToolStatus(ctx: Ctx, name: string, status: "active" | "reject
  * A person approves a tool. When its code is no longer what was tested, it is checked and tested again first, and the
  * code comes back in `shown`: the person has to look at it and approve once more with its `print`, so a yes counts for exactly that code.
  */
-export async function approveTool(ctx: Ctx, name: string, o: { everywhere?: boolean; print?: string } = {}): Promise<{ status: "active" } | { status: "shown"; shown: string; print: string; may: Capability[] }> {
+export async function approveTool(ctx: Ctx, name: string, o: { everywhere?: boolean; print?: string } = {}): Promise<{ status: "active" } | { status: "shown"; shown: string; /** Against the approved code, when that is known. */ patch?: string; print: string; may: Capability[] }> {
   const t = whereTool(ctx, name);
   if (!t) throw new Error(`No forged tool ${name}`);
   const next = t.row.candidate ? JSON.parse(t.row.candidate) : null, version: number = next?.version ?? t.row.version, spec = next?.spec ?? JSON.parse(t.row.spec);
@@ -393,7 +407,7 @@ export async function approveTool(ctx: Ctx, name: string, o: { everywhere?: bool
       if (gate.problems.length) throw new Error(`${name} was changed on disk and stays switched off: ${gate.problems.join("; ")}`);
       const tests = await testTool(ctx, stage, spec);
       if (!tests.ok || fingerprint(stage, spec) !== print) throw new Error(`${name} was changed on disk and stays switched off: its own examples fail with the new code`);
-      if (o.print !== print) return { status: "shown", shown: code, print, may: spec.capabilities };
+      if (o.print !== print) { const d = toolDiff(ctx, name); return { status: "shown", shown: code, print, may: spec.capabilities, ...(d.known && d.patch ? { patch: d.patch } : {}) }; }
       const report = { gate: { ...gate, ok: true }, tests };
       savePrints(t.at, name, { ...ok, [version]: print });
       if (next) openDb(t.at).query("UPDATE forged_tools SET candidate=? WHERE name=?").run(JSON.stringify({ ...next, report, print }), name);
@@ -447,12 +461,13 @@ export function listForged(ctx: Ctx) {
   const rows = (at: Ctx, home: Home) => (openDb(at).query("SELECT name, version, status, capabilities, spec, report, author, candidate, prints, updated_at FROM forged_tools WHERE status!='moved' ORDER BY updated_at DESC").all() as any[]).map((r) => {
     const dir = join(toolsDir(at), r.name), changed = r.status === "active" && !matches(dir, JSON.parse(r.spec), prints(at, r)[r.version]);
     if (changed && toolFiles(dir).length) tellChanged(ctx, at, r, dir);
+    if (!changed) keepApproved(at, r);
     const { prints: _, ...rest } = r;
     return { ...rest, ...(changed ? { status: "changed" } : {}), home };
   });
   const own = rows(ctx, "workspace"), names = new Set(own.map((r) => r.name));
   return [...own, ...(g ? rows(g, "global").filter((r) => !names.has(r.name)) : [])].map((r) => {
-    const stats = openDb(ctx).query("SELECT COUNT(*) n, COALESCE(SUM(ok),0) ok, CAST(AVG(ms) AS INT) ms FROM tool_runs WHERE tool=?").get(r.name) as any;
+    const stats = openDb(ctx).query("SELECT COUNT(*) n, COALESCE(SUM(ok),0) ok, CAST(AVG(ms) AS INT) ms, MAX(created_at) last FROM tool_runs WHERE tool=?").get(r.name) as any;
     const status: string = r.home === "global" && r.status === "active" && off.includes(`tool:${r.name}`) ? "disabled" : r.status;
     return { ...r, status, capabilities: JSON.parse(r.capabilities), spec: JSON.parse(r.spec), report: r.report ? JSON.parse(r.report) : null, candidate: r.candidate ? JSON.parse(r.candidate) : null, stats } as { name: string; version: number; status: string; home: Home; capabilities: Capability[]; spec: any; report: any; candidate: any; author: string | null; updated_at: number; stats: any };
   });
@@ -467,6 +482,36 @@ export function toolSource(ctx: Ctx, name: string): string {
   const next = t.row.candidate && JSON.parse(t.row.candidate);
   const changed = t.row.status === "active" && !matches(dir, JSON.parse(t.row.spec), prints(t.at, t.row)[t.row.version]);
   return (changed ? `=== ${CHANGED(t.row.name)} ===\n` : "") + show(JSON.parse(t.row.spec), dir) + (next ? `\n\n=== v${next.version}, waiting for a person's approval ===\n${show(next.spec, join(dir, "next"))}` : "");
+}
+
+export interface ToolDiff { name: string; from: string; to: string; patch: string; /** What the newer one may do that the older one may not. */ gained: Capability[]; lost: Capability[]; /** False when the older code is not there any more: the patch then shows all of the newer one. */ known: boolean; versions: number[] }
+/**
+ * What is different between two versions of a tool: its code, and what it says about itself and may do. Without numbers it
+ * is what a person has to decide about: the waiting version against the one in use, or the file on disk against the
+ * approved code. With nothing to decide, the last update.
+ */
+export function toolDiff(ctx: Ctx, name: string, a?: number, b?: number): ToolDiff {
+  const t = whereTool(ctx, name) ?? whereTool(ctx, name.replace(/^my_/, ""));
+  if (!t) throw new Error(`No forged tool ${name}`);
+  type Side = { label: string; spec: any; code: string };
+  const { at, row } = t, dir = join(toolsDir(at), row.name), ok = prints(at, row), spec = JSON.parse(row.spec), next = row.candidate ? JSON.parse(row.candidate) : null, kept = JSON.parse(kvGet(openDb(at), `forge.approved.${row.name}`) ?? "{}");
+  const read = (d: string, s: any) => { try { return readFileSync(join(d, `run.${EXT[s.language as keyof typeof EXT]}`), "utf8"); } catch { return null; } };
+  const old = existsSync(dir) ? readdirSync(dir).filter((f) => /^v\d+$/.test(f)).map((f) => +f.slice(1)).filter((v) => v !== row.version) : [], versions = [...new Set([...old, row.version, ...(next ? [next.version] : [])])].sort((x, y) => x - y);
+  const same = matches(dir, spec, ok[row.version]), disk = (): Side => ({ label: same ? `v${row.version}` : `v${row.version}, as it is on disk`, spec, code: read(dir, spec) ?? "" });
+  /** The approved code. Never what somebody put on the disk in its place. */
+  const inUse = (): Side | null => (same || row.status !== "active" ? disk() : kept.version === row.version && kept.print === ok[row.version] ? { label: `v${row.version}, as approved`, spec, code: kept.code } : null);
+  const side = (v: number): Side | null => {
+    if (next?.version === v) return { label: `v${v}, waits for approval`, spec: next.spec, code: read(join(dir, "next"), next.spec) ?? "" };
+    if (v === row.version) return inUse();
+    try { const d = join(dir, `v${v}`), s = JSON.parse(readFileSync(join(d, "tool.json"), "utf8")), code = read(d, s); return code === null ? null : { label: `v${v}${matches(d, s, ok[v]) ? "" : ", changed on disk since"}`, spec: s, code }; } catch { return null; }
+  };
+  for (const v of [a, b]) if (v != null && !versions.includes(v)) throw new Error(`${row.name} has no v${v} (it has ${versions.map((x) => `v${x}`).join(", ")})`);
+  const before = versions.filter((v) => v < row.version).at(-1);
+  const [from, to] = a != null ? [side(a), b != null ? side(b) : disk()] : next ? [inUse(), side(next.version)] : !same && row.status === "active" ? [inUse(), disk()] : [before == null ? null : side(before), disk()];
+  if (!to) throw new Error(`the code of v${b} of ${row.name} is gone`);
+  const about = (s: any) => JSON.stringify({ description: s.description, capabilities: s.capabilities, language: s.language, parameters: s.parameters, examples: s.examples }, null, 2), file = (s: any) => `run.${EXT[s.language as keyof typeof EXT]}`;
+  const may = (s?: Side | null): Capability[] => s?.spec.capabilities ?? [];
+  return { name: row.name, from: from?.label ?? "", to: to.label, known: !!from, versions, gained: may(to).filter((x) => from && !may(from).includes(x)), lost: may(from).filter((x) => !may(to).includes(x)), patch: (from ? linePatch("tool.json", about(from.spec), about(to.spec)) : "") + linePatch(file(to.spec), from?.code ?? "", to.code) };
 }
 
 /** Active forged tools as runnable Tool objects with telemetry + auto-disable. */

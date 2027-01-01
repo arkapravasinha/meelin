@@ -6,7 +6,7 @@ import { openDb, emit } from "./db";
 import type { ToolSpec } from "./providers";
 import { looksBlocked, shellSandboxArgv, shellSandboxed } from "./sandbox";
 import { search, formatHits, terms } from "./search";
-import { recall, remember, formatMemories, searchBrains, retiredNote, waitingNote, MEMORY_KINDS } from "./brain";
+import { recall, remember, formatMemories, searchBrains, endOf, retiredNote, waitingNote, MEMORY_KINDS } from "./brain";
 
 export type Capability = "read" | "write" | "exec" | "net";
 
@@ -23,7 +23,8 @@ export interface ToolEnv {
   depth?: number;              // delegation depth
   signal?: AbortSignal;        // stops helpers together with the agent that started them
   send?: (e: { type: string; [k: string]: any }) => void; // progress into this agent's event stream
-  ask?: (question: string) => Promise<boolean>;
+  ask?: (question: string, always?: string) => Promise<boolean | "chat">; // interactive approval
+  allowed?: Set<string>; // what the person said "yes, for this chat" to
   /** What this request has cost so far, helpers included. */
   purse?: { cost: number };
   /** A person has seen this very command and allowed it: it runs without the sandbox. */
@@ -131,6 +132,11 @@ function cap(s: string, n = 30_000) {
 
 /* ------------------------------------------------------------------ built-in tools */
 
+/** "Saved" is said only when the file says so too: a full disk, a network folder or a sync program can lose a write without an error. */
+export function save(abs: string, text: string) {
+  writeFileSync(abs, text);
+  if (!readFileSync(abs).equals(Buffer.from(text))) throw new Error(`the file does not contain what was written. It may be full, locked, or changed by another program: ${abs}`);
+}
 const obj = (props: Record<string, any>, required: string[] = []) => ({ type: "object", properties: props, required });
 
 /**
@@ -207,7 +213,8 @@ export const BUILTIN: Tool[] = [
       const abs = safePath(env, a.path, true);
       const text = readFileSync(abs, "utf8");
       const r = replaceText(text, a.old, a.new, a.replace_all);
-      writeFileSync(abs, r.text);
+      if (r.text === text) throw new Error("nothing changed: old and new are the same");
+      save(abs, r.text);
       env.filesWritten.add(relPath(env.cwd, abs));
       return `Edited ${a.path} (${r.count} replacement${r.count > 1 ? "s" : ""}${r.reindented ? ", indentation adjusted to match the file" : ""}).`;
     },
@@ -218,9 +225,10 @@ export const BUILTIN: Tool[] = [
     async run(a, env) {
       const abs = safePath(env, a.path, true);
       mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, a.content);
+      if (typeof a.content !== "string") throw new Error("content is missing: nothing was written");
+      save(abs, a.content);
       env.filesWritten.add(relPath(env.cwd, abs));
-      return `Wrote ${a.path} (${a.content.length} bytes).`;
+      return `Wrote ${a.path} (${Buffer.byteLength(a.content)} bytes).`;
     },
   },
   {
@@ -395,10 +403,10 @@ export const BUILTIN: Tool[] = [
     spec: {
       name: "remember",
       description: "Store a durable memory about this codebase or team (only verified, specific knowledge). A rule for the whole project is a preference or decision without files: every later agent sees it. When something you recalled is no longer true, store the new statement with replaces = the old note's number.",
-      parameters: obj({ kind: { type: "string", enum: MEMORY_KINDS }, text: { type: "string" }, files: { type: "array", items: { type: "string" } }, replaces: { type: "integer", description: "number of the note this one corrects" } }, ["kind", "text"]),
+      parameters: obj({ kind: { type: "string", enum: MEMORY_KINDS }, text: { type: "string" }, files: { type: "array", items: { type: "string" } }, replaces: { type: "integer", description: "number of the note this one corrects" }, until: { type: "string", description: "YYYY-MM-DD, only for something temporary: its last day (a release freeze, a workaround until a fix). Nobody gets the note after that." } }, ["kind", "text"]),
     },
     async run(a, env) {
-      const r = remember(env.ctx, { kind: a.kind, text: a.text, files: a.files, replaces: a.replaces, origin: `session:${env.sessionId}`, cwd: env.cwd });
+      const r = remember(env.ctx, { kind: a.kind, text: a.text, files: a.files, replaces: a.replaces, origin: `session:${env.sessionId}`, cwd: env.cwd, ...(a.until ? { until: endOf(String(a.until)) } : {}) });
       if (r.waiting || r.asks) { env.send?.({ type: "CUSTOM", name: "memory_waiting", value: { id: r.id, text: a.text, asks: r.asks } }); return waitingNote(r); }
       if (r.retired) return retiredNote(r.id, r.retired);
       return !r.created ? `Already known: #${r.id}.` : `Remembered #${r.id}.${a.replaces != null ? ` It replaces #${a.replaces}.` : r.similar ? ` A similar older note stays: #${r.similar.id} "${r.similar.text.slice(0, 160)}". The new one is shown first from now on; nothing more to do.` : ""}`;

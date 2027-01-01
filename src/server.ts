@@ -13,10 +13,11 @@ import { openDb, onEvent, kvGet, kvSet, emit, brainPath } from "./db";
 import { WorkspaceSet, listWorkspaces, workspaceId } from "./workspaces";
 import * as tasks from "./tasks";
 import { search } from "./search";
-import { decide, findConflicts, reviewList } from "./review";
+import { wordDiff } from "./diff";
+import { decide, findConflicts, noteChanges, reviewList } from "./review";
 import { listMemories, memoryGraph, getMemory, updateMemory, remember, forget, recall } from "./brain";
 import { listApprovals, resolveApproval } from "./approvals";
-import { listForged, approveTool, setToolStatus, rollbackTool, moveTool, moveSkill, listSkills, setSkillStatus } from "./forge";
+import { toolDiff, listForged, approveTool, setToolStatus, rollbackTool, moveTool, moveSkill, listSkills, setSkillStatus } from "./forge";
 import { listPanels, upsertPanel, removePanel, getTheme, seedPanels, PANEL_KIT_CSS } from "./ui";
 import { runAgent } from "./agent";
 import { startWorkers, mergeTask, taskDiff } from "./orchestrator";
@@ -324,7 +325,8 @@ async function route(ctx: Ctx, req: Request, url: URL, p: string): Promise<Respo
     return json(q ? recall(ctx, q, 40) : listMemories(ctx, 500));
   }
   if (p === "/api/memories" && m === "POST") return json(remember(ctx, { ...(await body()), origin: "user" } as any));
-  if (p === "/api/memories/review" && m === "GET") return json(reviewList(ctx));
+  if (p === "/api/memories/review" && m === "GET") return json(reviewList(ctx).map((i) => ({ ...i, ...(i.type === "pair" ? { words: wordDiff(i.older.text, i.newer.text) } : i.type === "waiting" ? { words: i.over.map((o) => wordDiff(o.text, i.note.text)) } : {}) })));
+  if (p === "/api/memories/diff" && m === "GET") { const one = url.searchParams.get("id"); return json(noteChanges(ctx, one ? { id: +one } : { days: Math.min(3650, Math.max(1, +(url.searchParams.get("days") ?? 7) || 7)) }).map((x) => ({ ...x, ...(x.old != null && x.now != null ? { words: wordDiff(x.old, x.now) } : {}) }))); }
   if (p === "/api/memories/check" && m === "POST") return json(await findConflicts(ctx));
   if (p === "/api/memories/review" && m === "POST") {
     // Decided on what the person saw: if it is settled by now, or was reworded, they have to look again.
@@ -351,6 +353,7 @@ async function route(ctx: Ctx, req: Request, url: URL, p: string): Promise<Respo
   }
 
   // Forge
+  if (/^\/api\/forge\/tools\/[a-z0-9_]+\/diff$/.test(p) && m === "GET") { const v = (k: string) => (url.searchParams.get(k) ? +url.searchParams.get(k)! : undefined); return json(toolDiff(ctx, p.split("/")[4], v("from"), v("to"))); }
   if (p === "/api/forge") return json({ tools: listForged(ctx), skills: listSkills(ctx) });
   if (/^\/api\/forge\/tools\/[a-z0-9_]+\/(approve|reject|disable|rollback|global|workspace)$/.test(p) && m === "POST") {
     const [, name, action] = p.match(/tools\/([a-z0-9_]+)\/(\w+)$/)!;

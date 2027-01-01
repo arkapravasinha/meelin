@@ -21,7 +21,8 @@ import { summarize, tokens } from "./context";
 import { stopServers } from "./lsp";
 import { money } from "./prices";
 import { getSpec, listSpecs, type Spec } from "./spec";
-import { recall, remember, listMemories, forget, formatMemories, reflectPending, exportMemoryMd } from "./brain";
+import type { Seen } from "./review";
+import { type Memory, recall, remember, listMemories, forget, formatMemories, reflectPending, exportMemoryMd } from "./brain";
 import { createTask, listTasks, getTask, updateTask, listComments } from "./tasks";
 import { drain } from "./orchestrator";
 import { learnLater, learnsNow } from "./learnlater";
@@ -30,7 +31,7 @@ import { colorful, plainTerminal, width } from "./term";
 import { contextRoom, roomText } from "./context";
 import { addTree, listTrees, mainOf, removeTree, whereabouts } from "./worktree";
 import { headOf } from "./place";
-import { listForged, approveTool, setToolStatus, rollbackTool, moveTool, moveSkill, toolSource, listSkills, type Home } from "./forge";
+import { toolDiff, type ToolDiff, listForged, approveTool, setToolStatus, rollbackTool, moveTool, moveSkill, toolSource, listSkills, type Home } from "./forge";
 import { PRESETS, detectProviders } from "./presets";
 import { listModels, parseRef, pingModel, providerConfig, resolveModel } from "./providers";
 import { syncAll } from "./connectors";
@@ -148,16 +149,21 @@ function saveConfig(ctx: Ctx, mutate: (cfg: any) => void, scope: "workspace" | "
 const CHAT_ROLES = ROLES.filter((r) => r !== "embedder");
 const showModels = (ctx: Ctx) => ROLES.map((r) => `${r.padEnd(10)} ${ctx.config.models[r] || c.d(r === "embedder" ? "off (keyword search only)" : `same as default`)}`).join("\n");
 
-async function confirmTty(q: string, signal?: AbortSignal, label = "⚠ approval"): Promise<boolean> {
+async function confirmTty(q: string, signal?: AbortSignal, label = "⚠ approval"): Promise<boolean> { return !!(await askTty(q, signal, label)); }
+/** `always`: what a yes for the whole chat would cover. Left out when that is not offered. */
+async function askTty(q: string, signal?: AbortSignal, label = "⚠ approval", always?: string): Promise<boolean | "chat"> {
   if (!process.stdin.isTTY) return false;
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try { return /^y(es)?$/i.test((await rl.question(`\n${c.y(label)} ${q}\n  ${label.startsWith("⚠") ? "allow? " : ""}[y/N] `, signal ? { signal } : {})).trim()); }
+  try {
+    const a = (await rl.question(`\n${c.y(label)} ${q}\n  ${label.startsWith("⚠") ? "allow? " : ""}${always ? `[y] once  [a] ${always}, for this chat  [N] no ` : "[y/N] "}`, signal ? { signal } : {})).trim();
+    return always && /^a(lways|ll)?$/i.test(a) ? "chat" : /^y(es)?$/i.test(a);
+  }
   catch { return false; } // stopped with Ctrl-C
   finally { rl.close(); }
 }
 
 /** Lend this terminal to something that runs agents: text as it is written, Ctrl-C to stop (twice to quit), and typing to add a word. */
-async function inTerminal<T>(work: (o: Required<Pick<RunOpts, "ask" | "signal" | "onEvent" | "stream">>) => Promise<T>, inbox?: string[]): Promise<T> {
+async function inTerminal<T>(work: (o: Required<Pick<RunOpts, "ask" | "signal" | "onEvent" | "stream">>, /** Something else needs the keys for a while. */ talk: <R>(f: () => Promise<R>) => Promise<R>, stop: AbortController) => Promise<T>, inbox?: string[], /** Commands typed while it works: they are for Meelin, not for the model, and run after the answer. */ later?: string[]): Promise<T> {
   const input = process.stdin, keys = !!input.isTTY && !!process.stdout.isTTY, stop = new AbortController(), dec = new TextDecoder();
   const ui = new LivePrinter(process.stdout, c, keys ? (inbox ? "type to add something · Ctrl-C stops" : "Ctrl-C stops") : "");
   let typed = "";
@@ -171,7 +177,7 @@ async function inTerminal<T>(work: (o: Required<Pick<RunOpts, "ask" | "signal" |
     if (s === "\x1b") typed = "";
     else if (s.startsWith("\x1b")) return; // arrow keys and the like
     else for (const ch of s) {
-      if (ch === "\r" || ch === "\n") { const t = typed.trim(); typed = ""; if (t) { inbox.push(t); ui.told(t); } }
+      if (ch === "\r" || ch === "\n") { const t = typed.trim(); typed = ""; if (t && later && (isExit(t) || parseSlash(t)?.cmd)) { later.push(t); ui.told(t, true); } else if (t) { inbox.push(t); ui.told(t); } }
       else if (ch === "\x7f" || ch === "\b") typed = [...typed].slice(0, -1).join("");
       else if (ch >= " " || ch === "\t") typed += ch;
     }
@@ -179,17 +185,31 @@ async function inTerminal<T>(work: (o: Required<Pick<RunOpts, "ask" | "signal" |
   };
   const listen = () => { if (keys) { input.setRawMode(true); input.on("data", onKey); input.resume(); } };
   const mute = () => { if (keys) { input.off("data", onKey); input.setRawMode(false); input.pause(); } };
-  const ask = (q: string) => ui.during(async () => { mute(); try { return await confirmTty(q, stop.signal); } finally { listen(); } });
+  const talk = <R>(f: () => Promise<R>) => ui.during(async () => { mute(); try { return await f(); } finally { listen(); } });
+  const ask = (q: string, always?: string) => talk(() => askTty(q, stop.signal, undefined, always));
   listen(); ui.start();
-  try { return await work({ signal: stop.signal, stream: ui.live, onEvent: ui.on, ask }); }
+  try { return await work({ signal: stop.signal, stream: ui.live, onEvent: ui.on, ask }, talk, stop); }
   finally { ui.stop(); mute(); }
 }
 
-type HereOpts = Pick<RunOpts, "prompt" | "role" | "history" | "images" | "plan" | "threadId" | "said">;
-async function runHere(ctx: Ctx, o: HereOpts) {
+type HereOpts = Pick<RunOpts, "prompt" | "role" | "history" | "images" | "plan" | "threadId" | "said"> & { /** The chat: what was answered about recalled notes so far. */ seen?: Seen; allowed?: Set<string>; later?: string[] };
+async function showToolDiff(d: ToolDiff): Promise<string> {
+  const { showPatch } = await import("./changes"), may = (l: string[], color: (s: string) => string, what: string) => (l.length ? `\n${color(`${what}: ${l.join(", ")}`)}` : "");
+  return `${c.b(d.name)} ${d.known ? `${d.from} → ${d.to}` : `${d.to} ${c.d("· there is no earlier code to compare with, so this is all of it")}`}${may(d.gained, c.y, "! it may now also")}${may(d.lost, c.g, "no longer allowed")}\n${d.patch ? showPatch(d.patch, c, { width: process.stdout.columns || 80, most: 2000 }) : "no difference"}${d.to.includes("waits") ? c.d(`\n\nmeelin forge approve ${d.name} · meelin forge reject ${d.name}`) : ""}`;
+}
+async function runHere(ctx: Ctx, { seen, later, ...o }: HereOpts) {
   const inbox: string[] = [];
   let change: number | undefined;
-  const r = await inTerminal((t) => runAgent(ctx, { ...o, ...t, inbox, onEvent: (e) => { if (e.type === "CUSTOM" && e.name === "checkpoint") change = e.value.id; t.onEvent(e); } }), inbox);
+  const look = (talk: <R>(f: () => Promise<R>) => Promise<R>, stop: AbortController) => async (notes: Memory[]) => {
+    const { reviewRecalled } = await import("./review");
+    let rl: ReturnType<typeof createInterface> | null = null;
+    const ask = (q: string) => {
+      const r = (rl ??= createInterface({ input: process.stdin, output: process.stdout }).once("SIGINT", () => stop.abort()));
+      return new Promise<string | null>((done) => { stop.signal.addEventListener("abort", () => done(null), { once: true }); r.once("close", () => done(null)); r.question(q).then(done, () => done(null)); });
+    };
+    return talk(async () => { try { return await reviewRecalled(ctx, c, notes, ask, (s) => console.log(s), seen!); } finally { rl?.close(); } });
+  };
+  const r = await inTerminal((t, talk, stop) => runAgent(ctx, { ...o, ...t, ...(seen && process.stdin.isTTY && process.stdout.isTTY ? { review: look(talk, stop) } : {}), inbox, onEvent: (e) => { if (e.type === "CUSTOM" && e.name === "checkpoint") change = e.value.id; t.onEvent(e); } }), inbox, later);
   if (r.usage?.cost) console.log(c.d(`${money(r.usage.cost)} for this answer`));
   return { ...r, change, left: inbox };
 }
@@ -249,6 +269,7 @@ async function chatRepl(ctx: Ctx, role: string, resume?: string) {
   let asked = waitingCount(ctx);
   const toReview = reviewList(ctx).length;
   if (toReview) console.log(`${fancy ? "  " : ""}${c.y(`${toReview} note${toReview > 1 ? "s" : ""} to review`)} ${c.d("· /memory review")}`);
+  const seen: Seen = new Map(), allowed = new Set<string>();
   const chosen: Partial<Record<Role, string>> = {}; // models picked with /model: this chat only
   // In a terminal the prompt is closed while something else runs, so that nothing else reads the keys then.
   // Piped lines share one reader and wait their turn.
@@ -286,9 +307,12 @@ async function chatRepl(ctx: Ctx, role: string, resume?: string) {
     return `[picture ${pasted.length}] `;
   };
   from.paste = paste;
+  const later: string[] = [];
   let waitingFor: string | null = null, plan = false, onBranch = headOf(ctx.root)?.branch;
   while (true) {
-    const line: string | null = waitingFor ?? await read();
+    const held = waitingFor == null ? later.shift() : undefined;
+    if (held) console.log(`\n${c.cy("› ")}${held}`);
+    const line: string | null = waitingFor ?? held ?? await read();
     waitingFor = null; plan = false;
     if (line === null) break; // Ctrl-D, or the end of piped input
     const q = line.trim();
@@ -360,7 +384,7 @@ async function chatRepl(ctx: Ctx, role: string, resume?: string) {
     got.images.forEach((b, i) => showPicture(b, pics[i] ?? "picture"));
     const images = [...got.images, ...pasted]; pasted = [];
     const length = history.length;
-    const r = await runHere(ctx, { prompt: got.prompt, said: words, images, role: role as any, history, threadId: thread, plan });
+    const r = await runHere(ctx, { seen, allowed, later, prompt: got.prompt, said: words, images, role: role as any, history, threadId: thread, plan });
     past.push({ change: r.change, length });
     if (unsure) await tellRoom(true); // Ollama has loaded the model by now
     if (r.left.length) waitingFor = r.left.join("\n"); // written too late for this answer: it is the next message
@@ -679,7 +703,7 @@ async function main() {
     case "recall": return console.log(formatMemories((await import("./brain")).searchBrains(ctx, pos.join(" "), 12)) || "No memories.");
     case "memory": {
       const [sub, ...a] = pos;
-      if (sub === "add") { const r = remember(ctx, { kind: a[0] as any, text: a.slice(1).join(" "), title: f.title as string | undefined, ...(process.env.MEELIN_AGENT ? { origin: "mcp" } : {}) }); return console.log(r.created ? `#${r.id}` : `reinforced #${r.id}`); }
+      if (sub === "add") { const r = remember(ctx, { kind: a[0] as any, text: a.slice(1).join(" "), title: f.title as string | undefined, ...(typeof f.until === "string" ? { until: (await import("./brain")).endOf(f.until) } : {}), ...(process.env.MEELIN_AGENT ? { origin: "mcp" } : {}) }); return console.log(r.created ? `#${r.id}` : `reinforced #${r.id}`); }
       const B = await import("./brain");
       if (sub === "used") {
         const row = openDb(ctx).query(`SELECT s.id, s.prompt, t.attrs FROM spans t JOIN sessions s ON s.id=t.session_id WHERE t.name='retrieve' AND ${a[0] ? "s.id=?" : "json_extract(t.attrs,'$.memories') IS NOT NULL"} ORDER BY t.id DESC LIMIT 1`).get(...(a[0] ? [+a[0]] : [])) as any;
@@ -705,6 +729,21 @@ async function main() {
         finally { rl.close(); }
         return;
       }
+      if (sub === "until") {
+        const n = +String(a[0] ?? "").replace(/^#/, "");
+        if (!Number.isInteger(n) || !a[1]) throw new Error("use: meelin memory until <id> <2027-02-01 | 10d | 3w | never>");
+        const t = B.endOf(a[1]); B.setEnd(ctx, n, t);
+        return console.log(t ? `#${n} is used until ${new Date(t * 1000).toLocaleDateString()}. After that no agent gets it, and /memory review asks about it` : `#${n} has no end date`);
+      }
+      if (sub === "diff") {
+        const R = await import("./review"), days = /^(\d+)d$/.exec(a[0] ?? ""), ids = days ? [] : a.map((x) => +x.replace(/^#/, ""));
+        if (ids.length > 2 || ids.some((n) => !Number.isInteger(n))) throw new Error("use: meelin memory diff [<days>d] | <id> | <id> <id>");
+        const found = ids.map((n) => { const m = B.getMemory(ctx, n); if (!m) throw new Error(`no memory #${n}`); return m; });
+        if (found.length === 2) { const { showWords } = await import("./diff"); return console.log(`#${ids[0]} → #${ids[1]}\n${showWords(found[0].text, found[1].text, c)}`); }
+        const list = R.noteChanges(ctx, found.length ? { id: ids[0] } : { days: days ? +days[1] : 7 });
+        if (!found.length) console.log(c.d(`What changed in the notes of this project in ${days ? days[1] : 7} days\n`));
+        return console.log(list.length ? R.showChanges(list, c) : "nothing changed");
+      }
       if (sub === "approve" || sub === "replace" || sub === "both") {
         const R = await import("./review"), ids = a.map((x) => +x.replace(/^#/, ""));
         if (!ids.length || ids.some((n) => !Number.isInteger(n)) || (sub !== "approve" && ids.length !== 2)) throw new Error(`use: meelin memory ${sub} ${{ approve: "<id> [<id> …]", replace: "<id to keep> <id to drop>", both: "<id> <id>" }[sub]} (see: meelin memory review)`);
@@ -722,7 +761,7 @@ async function main() {
         if (sub === "edit") { const text = a.slice(1).join(" ").trim(); if (!text) throw new Error('use: meelin memory edit <id> "new text"'); B.updateMemory(at, id, { text }); return console.log(`${a[0]} now says: ${text}`); }
         if (sub !== "show") { B.switchMemory(at, id, sub === "on"); return console.log(sub === "on" ? `${a[0]} is used again` : `${a[0]} is kept, but not used. Back on: meelin memory on ${a[0]}`); }
         const off = B.silentMemories(at).get(id), look = at === ctx ? (await import("./place")).checkout(ctx.root) : null, gone = look?.(m.files, m.place).gone ?? [], changed = look?.changed(m.text, m.place) ?? [];
-        return console.log(`${c.b(a[0])} ${m.kind}${m.title ? ` "${m.title}"` : ""} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)} · ${B.writtenBy(m.origin)} ${m.place?.commit ? ` · written on ${m.place.branch || "no branch"} at ${m.place.commit}` : ""} · used ${m.hits} times${off ? ` · ${off}` : ""}`)}${B.waits(ctx, m) ? c.y(`\n! waits for your approval: meelin memory approve ${id}`) : ""}${gone.length ? c.y(`\n! not in this checkout: ${gone.join(", ")}`) : ""}${changed.length ? c.y(`\n! the code changed since: ${changed.join(", ")} (still true? meelin memory approve ${id})`) : ""}\n${m.text}${m.files.length ? `\n${c.d(`files: ${m.files.join(", ")}`)}` : ""}${m.links.length ? `\n${c.d(`linked: ${[...new Set(m.links.filter((l) => l.id !== id).map((l) => `#${l.id}`))].join(" ")}`)}` : ""}`);
+        return console.log(`${c.b(a[0])} ${m.kind}${m.title ? ` "${m.title}"` : ""} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)} · ${B.writtenBy(m.origin, m.ok)} ${m.place?.commit ? ` · written on ${m.place.branch || "no branch"} at ${m.place.commit}` : ""} · used ${m.hits} times${off ? ` · ${off}` : ""}`)}${B.waits(ctx, m) ? c.y(`\n! waits for your approval: meelin memory approve ${id}`) : ""}${gone.length ? c.y(`\n! not in this checkout: ${gone.join(", ")}`) : ""}${changed.length ? c.y(`\n! the code changed since: ${changed.join(", ")} (still true? meelin memory approve ${id})`) : ""}\n${m.text}${m.files.length ? `\n${c.d(`files: ${m.files.join(", ")}`)}` : ""}${m.links.length ? `\n${c.d(`linked: ${[...new Set(m.links.filter((l) => l.id !== id).map((l) => `#${l.id}`))].join(" ")}`)}` : ""}`);
       }
       if (sub === "export") { exportMemoryMd(ctx); return console.log(join(ctx.dir, "MEMORY.md")); }
       if (sub === "share") { const r = (await import("./brain")).shareMemory(ctx, +a[0], a[1] ?? "global"); return console.log(`${r.created ? "shared" : "reinforced"} → ${r.brain} #${r.id}`); }
@@ -730,7 +769,7 @@ async function main() {
       if (sub === "keep") { const r = B.keepHere(ctx, +String(a[0] ?? "").replace(/^#/, "")); return console.log(`#${String(a[0]).replace(/^#/, "")} stays in this project${r.removed ? `; its copy g${r.removed} for all projects is removed` : ""}`); }
       if (f.global || sub === "global") return console.log((await import("./brain")).listGlobalMemories(ctx, 100).map((m) => `g${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${m.text.slice(0, 110)} ${c.d(m.origin ?? "")}`).join("\n") || "global brain is empty");
       const silent = B.silentMemories(ctx);
-      console.log(listMemories(ctx, 100).map((m) => `#${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${silent.has(m.id) ? c.y(`(${silent.get(m.id)}) `) : B.waits(ctx, m) ? c.y("(waits for you) ") : ""}${m.title ? c.b(m.title) + " " : ""}${m.text.slice(0, 120)} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)}, ${B.writtenBy(m.origin)}`)}`).join("\n") || "empty");
+      console.log(listMemories(ctx, 100).map((m) => `#${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${silent.has(m.id) ? c.y(`(${silent.get(m.id)}) `) : B.waits(ctx, m) ? c.y("(waits for you) ") : ""}${m.title ? c.b(m.title) + " " : ""}${m.text.slice(0, 120)} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)}, ${B.writtenBy(m.origin, m.ok)}`)}`).join("\n") || "empty");
       const open = (await import("./review")).reviewList(ctx).length;
       if (open) console.log(`\n${c.b(`${open} to review:`)} ${c.d("new rules, notes that disagree, and notes about code that changed: meelin memory review")}`);
       const share = B.shareable(ctx), copied = B.copiedUnasked(ctx);
@@ -746,7 +785,11 @@ async function main() {
       return console.log(listTasks(ctx, a[0] ?? (sub && sub !== "ls" ? sub : undefined)).map((t) => `MY-${String(t.id).padEnd(4)} ${t.status.padEnd(11)} P${t.priority} ${t.title}`).join("\n") || "empty board");
     }
     case "work": { await drain(ctx, f.concurrency ? +f.concurrency : undefined); return console.log("queue drained"); }
-    case "approvals": return console.log(listApprovals(ctx, "pending").map((a) => `#${a.id} ${a.tool} ${c.d(a.reason ?? "")}\n   ${a.args.slice(0, 200)}`).join("\n") || "nothing pending");
+    case "approvals": if (pos[0] === "log") {
+      const { minuteOf } = await import("./brain");
+      const mark: Record<string, string> = { approved: c.g("yes    "), denied: c.r("no     "), expired: c.y("expired"), pending: c.y("waiting") };
+      return console.log(listApprovals(ctx).slice(0, f.n ? +f.n : 30).reverse().map((a) => `${mark[a.status] ?? a.status} ${c.d(minuteOf(a.created_at))} ${a.tool} ${a.args.replace(/\s+/g, " ").slice(0, 110)} ${c.d(`· ${[a.decided_by, a.note].filter(Boolean).join(", ") || "nobody"}`)}`).join("\n") || "nobody was asked yet");
+    } return console.log(listApprovals(ctx, "pending").map((a) => `#${a.id} ${a.tool} ${c.d(a.reason ?? "")}\n   ${a.args.slice(0, 200)}`).join("\n") || "nothing pending");
     case "approve": case "deny": resolveApproval(ctx, +pos[0], cmd === "approve", "cli", pos.slice(1).join(" ") || undefined); return console.log(`${cmd}d #${pos[0]}`);
     case "serve": {
       const { startServer } = await import("./server");
@@ -838,11 +881,16 @@ async function main() {
         return console.log(`global tools and skills are ${name} in this workspace`);
       }
       if (sub === "show") return console.log(toolSource(ctx, name));
+      if (sub === "diff") {
+        const vs = pos.slice(2).map((v) => +v.replace(/^v/, ""));
+        if (!name || vs.length > 2 || vs.some((v) => !Number.isInteger(v))) throw new Error("use: meelin forge diff <tool> [<version> [<version>]]");
+        return console.log(await showToolDiff(toolDiff(ctx, name, vs[0], vs[1])));
+      }
       if (sub === "approve") {
         const everywhere = !!f.global;
         let r = await approveTool(ctx, name, { everywhere, print: typeof f.code === "string" ? f.code : undefined });
         if (r.status === "shown") {
-          console.log(`${c.y(`${name} was changed on disk after it was approved.`)} It passes the checks and its own examples. It may: ${r.may.join(", ")}. This is the code now:\n\n${r.shown.trimEnd()}`);
+          console.log(`${c.y(`${name} was changed on disk after it was approved.`)} It passes the checks and its own examples. It may: ${r.may.join(", ")}. ${r.patch ? `This is what changed:\n${(await import("./changes")).showPatch(r.patch, c, { width: process.stdout.columns || 80, most: 2000 })}` : `This is the code now:\n\n${r.shown.trimEnd()}`}`);
           if (!process.stdin.isTTY) return console.log(c.d(`\nIf this is right: meelin forge approve ${name} --code ${r.print}`));
           if (!(await confirmTty(`Approve this code of ${name}?`, undefined, "⚠"))) return console.log(`${name} stays switched off`);
           r = await approveTool(ctx, name, { everywhere, print: r.print });
@@ -853,7 +901,9 @@ async function main() {
       if (sub === "reject") { setToolStatus(ctx, name, "rejected"); const t = listForged(ctx).find((t) => t.name === name); return console.log(t?.status === "active" ? `${name}: new version rejected, v${t.version} stays in use` : `${name} rejected`); }
       if (sub === "disable") { setToolStatus(ctx, name, "disabled", !!f.global); return console.log(`${name} disabled`); }
       if (sub === "rollback") { rollbackTool(ctx, name); return console.log(`${name} rolled back`); }
-      return console.log(listForged(ctx).map((t) => `${t.name.padEnd(24)} v${t.version} ${t.status === "changed" ? c.r("changed".padEnd(9)) : t.status.padEnd(9)} ${t.home.padEnd(9)} [${t.capabilities.join(",")}] runs=${t.stats.n} ok=${t.stats.ok}${t.candidate ? c.y(`  v${t.candidate.version} waits for approval`) : ""}${t.status === "changed" ? c.y("  its file was changed on disk: it does not run until you approve it") : ""}`).join("\n") || "no forged tools");
+      const made = listForged(ctx), month = Date.now() / 1000 - 30 * 86400, idle = made.filter((t) => t.status === "active" && ((t.stats as any).last ?? 0) < month && (t as any).updated_at < month);
+      if (made.length) console.log(c.d(`${made.length} tool${made.length > 1 ? "s" : ""} made, ${made.filter((t) => (t.stats as any).last >= month).length} used here in 30 days${idle.length ? `. Not used: ${idle.map((t) => t.name).join(", ")} (meelin forge disable <tool>)` : ""}`));
+      return console.log(made.map((t) => `${t.name.padEnd(24)} v${t.version} ${t.status === "changed" ? c.r("changed".padEnd(9)) : t.status.padEnd(9)} ${t.home.padEnd(9)} [${t.capabilities.join(",")}] runs=${t.stats.n} ok=${t.stats.ok}${t.candidate ? c.y(`  v${t.candidate.version} waits for approval: forge diff ${t.name}`) : ""}${t.status === "changed" ? c.y("  its file was changed on disk: it does not run until you approve it") : ""}`).join("\n") || "no forged tools");
     }
     case "skills":
       if (pos[0] === "keep") { moveSkill(ctx, pos[1], home(pos[2])); return console.log(`${pos[1]} is now kept in ${pos[2] === "global" ? "your Meelin home, for every workspace" : "this repo"}`); }

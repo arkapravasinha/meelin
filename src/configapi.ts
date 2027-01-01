@@ -67,6 +67,7 @@ export function validateConfig(c: any): string[] {
   num(c.agentsMd?.minFiles, 1, 1000, "agentsMd.minFiles");
   if (c.agentsMd?.mode != null && !["auto", "review", "off"].includes(c.agentsMd.mode)) e.push("agentsMd.mode must be auto | review | off");
   if (c.brain?.approve != null && !["rules", "all", "off"].includes(c.brain.approve)) e.push("brain.approve must be rules | all | off");
+  if (c.brain?.ask != null && !["doubtful", "all", "off"].includes(c.brain.ask)) e.push("brain.ask must be doubtful | all | off");
   num(c.server?.port, 1, 65535, "server.port");
   num(c.agent?.contextTokens, 2000, 10_000_000, "agent.contextTokens");
   if (c.agent?.backup && (!Array.isArray(c.agent.backup) || c.agent.backup.some((m: any) => typeof m !== "string" || !m.includes("/")))) e.push("agent.backup must be a list of provider/model");

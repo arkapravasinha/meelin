@@ -25,6 +25,10 @@ export interface Memory {
   changed?: string[];
   /** 1: approved, 2: a person said it in the chat, 0: from before there were approvals, null: nobody decided yet. */
   ok?: number | null;
+  /** When it stops being true. */
+  until?: number | null;
+  /** Days since anybody said so, when that is long ago. */
+  old?: number;
   /** Written by an agent, and no person approved it yet. */
   waiting?: boolean;
   /** Another note may correct this one; a person has to decide. */
@@ -62,7 +66,8 @@ export function confirmMemory(ctx: Ctx, id: number) {
   const files: string[] = JSON.parse(r.files || "[]"), place: Place | null = r.place ? JSON.parse(r.place) : null, now = ctx.root === ctx.dir ? null : placeOf(ctx.root, r.text, files);
   // Code of another branch stays noted as it was: not being here does not make the note about less.
   const here = now && (!checkout(ctx.root)(files, place).gone.length || now.branch === place?.branch);
-  db.query("UPDATE memories SET ok=1, last_seen=unixepoch(), place=?, files=? WHERE id=?").run(here ? JSON.stringify(now) : r.place, here ? JSON.stringify(files.filter((f) => existsSync(join(ctx.root, f)))) : r.files, id);
+  db.query("INSERT INTO memory_log(memory_id, what) VALUES (?, 'approved')").run(id);
+  db.query("UPDATE memories SET ok=1, until=CASE WHEN until<=unixepoch() THEN NULL ELSE until END, last_seen=unixepoch(), place=?, files=? WHERE id=?").run(here ? JSON.stringify(now) : r.place, here ? JSON.stringify(files.filter((f) => existsSync(join(ctx.root, f)))) : r.files, id);
   emit(db, "memory.updated", { id, approved: true });
 }
 
@@ -201,9 +206,9 @@ function brainDb(ref: BrainRef): Database {
 function recallFrom(ctx: Ctx, ref: BrainRef, query: string, k: number, kinds?: MemoryKind[]): Memory[] {
   const db = brainDb(ref);
   const ts = terms(query);
-  const hits = ts.length ? db.query(`SELECT m.*, bm25(memories_fts) AS rank FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ? AND m.${LIVE} ORDER BY rank LIMIT ?`).all(ts.map((t) => `"${t}"*`).join(" OR "), k) as any[] : [];
-  const prefs = ref.scope === "global" ? db.query(`SELECT *, 0 AS rank FROM memories WHERE kind='preference' AND ${LIVE} ORDER BY strength DESC LIMIT 2`).all() as any[] : [];
-  const seen = new Set<number>(); const rows = withNewer(db, [...hits, ...prefs.filter((r) => !waits(ctx, r))].filter((r) => !unused(ctx, r) && !seen.has(r.id) && seen.add(r.id) && (!kinds || kinds.includes(r.kind))).slice(0, k), (r) => waits(ctx, r));
+  const hits = ts.length ? db.query(`SELECT m.*, bm25(memories_fts) AS rank FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ? AND m.${IN_USE} ORDER BY rank LIMIT ?`).all(ts.map((t) => `"${t}"*`).join(" OR "), k) as any[] : [];
+  const prefs = ref.scope === "global" ? db.query(`SELECT *, 0 AS rank FROM memories WHERE kind='preference' AND ${IN_USE} ORDER BY strength DESC LIMIT 2`).all() as any[] : [];
+  const seen = new Set<number>(); const rows = withNewer(db, [...hits, ...prefs.filter((r) => !waits(ctx, r))].filter((r) => !over(r) && !unused(ctx, r) && !seen.has(r.id) && seen.add(r.id) && (!kinds || kinds.includes(r.kind))).slice(0, k), (r) => waits(ctx, r));
   if (rows.length && ref.writable) db.query(`UPDATE memories SET hits=hits+1, last_seen=unixepoch() WHERE id IN (${rows.map(() => "?").join(",")})`).run(...rows.map((r) => r.id));
   return rows.map((r) => ({ ...rowToMemory(r), ...(waits(ctx, r) ? { waiting: true } : {}), scope: ref.scope, via: ref.scope === "global" ? "global brain" : `brain ${ref.label}`, why: `fits the request, from ${ref.scope === "global" ? "your global brain" : `the brain ${ref.label}`}` }));
 }
@@ -270,7 +275,30 @@ export function saidAt(db: Database, origin: string | null | undefined, written:
  * Memories that were replaced stay in the database, but nothing reads them out any more. One that a person switched off
  * is marked as replaced by itself, so it also stays off when an agent notes the same thing again.
  */
-export const LIVE = "id NOT IN (SELECT dst FROM memory_links WHERE kind='replaces')";
+const IN_USE = "id NOT IN (SELECT dst FROM memory_links WHERE kind='replaces')";
+export const LIVE = "id NOT IN (SELECT dst FROM memory_links WHERE kind='replaces' UNION ALL SELECT id FROM memories WHERE until<=unixepoch())";
+const over = (r: { until?: number | null }) => r.until != null && r.until <= Date.now() / 1000;
+/** "2027-02-01" (that day included), "10d", "3w", or "never". Null: no end. */
+export function endOf(s: string): number | null {
+  if (/^(never|none|off)$/i.test(s.trim())) return null;
+  const n = /^(\d{1,4})\s*([dw])$/i.exec(s.trim());
+  if (n) return Math.floor(Date.now() / 1000) + +n[1] * (n[2].toLowerCase() === "w" ? 7 : 1) * 86400;
+  const d = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s.trim()), at = d && new Date(+d[1], +d[2] - 1, +d[3], 23, 59, 59);
+  if (!at || at.getMonth() !== +d![2] - 1) throw new Error(`"${s}" is not a date. Use 2027-02-01, 10d, 3w or never`);
+  return Math.floor(at.getTime() / 1000);
+}
+/** Until when a note is true. After that no agent gets it, and `memory review` asks what to do with it. */
+export function setEnd(ctx: Ctx, id: number, until: number | null) {
+  const db = openDb(ctx);
+  if (!db.query("UPDATE memories SET until=? WHERE id=? RETURNING id").get(until, id)) throw new Error(`no memory #${id}`);
+  emit(db, "memory.updated", { id, until });
+}
+const OLD_DAYS = 90;
+/** Days since a person or a session last said that this is so. Being sent to an agent does not count. */
+export const confirmedDays = (db: Database, m: { id: number; created_at: number }) => Math.floor((Date.now() / 1000 - Math.max(m.created_at, (db.query("SELECT MAX(at) at FROM memory_log WHERE memory_id=? AND what IN ('approved','edited')").get(m.id) as any)?.at ?? 0)) / 86400);
+/** Local time, as the person reads it. */
+export const dayOf = (t: number) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+export const minuteOf = (t: number) => `${dayOf(t)} ${new Date(t * 1000).toTimeString().slice(0, 5)}`;
 export function switchMemory(ctx: Ctx, id: number, on: boolean) {
   const db = openDb(ctx);
   if (!db.query("SELECT 1 FROM memories WHERE id=?").get(id)) throw new Error(`no memory #${id}`);
@@ -284,8 +312,8 @@ export function switchMemory(ctx: Ctx, id: number, on: boolean) {
   emit(db, "memory.updated", { id, on });
 }
 /** Ids that are not read out: switched off by a person, or replaced by a newer one. */
-export function silentMemories(ctx: Ctx): Map<number, "off" | "replaced"> {
-  const out = new Map<number, "off" | "replaced">();
+export function silentMemories(ctx: Ctx): Map<number, "off" | "replaced" | "expired"> {
+  const out = new Map<number, "off" | "replaced" | "expired">((openDb(ctx).query("SELECT id FROM memories WHERE until<=unixepoch()").all() as any[]).map((r) => [r.id, "expired"]));
   for (const l of openDb(ctx).query("SELECT src, dst FROM memory_links WHERE kind='replaces'").all() as any[]) if (out.get(l.dst) !== "off") out.set(l.dst, l.src === l.dst ? "off" : "replaced");
   return out;
 }
@@ -304,7 +332,11 @@ export const waitingNote = (r: { id: number; asks?: number }) => `Noted as #${r.
 /** Names a note together with its words, for the proposal to make it a rule. */
 export const ruleKey = (r: { id: number; text: string }) => `m${r.id}:${Bun.hash(r.text).toString(36)}`;
 /** Who wrote it, in plain words. */
-export function writtenBy(origin: string | null | undefined): string {
+export function writtenBy(origin: string | null | undefined, ok?: number | null): string {
+  // The model must see that the user stands behind it, or it treats an approved rule like any agent's guess.
+  return wroteIt(origin) + (ok && BY_AGENT.test(origin ?? "") ? (ok === 2 ? ", said by the user" : ", approved by the user") : "");
+}
+function wroteIt(origin: string | null | undefined): string {
   const o = origin ?? "", s = o.match(/^session:(\d+)$/), w = o.match(/^workspace:(.+)$/);
   return !o || o === "user" ? "from you" : o === "mcp" ? "an agent's note" : s ? `an agent's note, session ${s[1]}` : w ? `from project ${w[1]}` : /^(meeting|jira|email|history)/.test(o) ? `read from ${o.split(":")[0]}` : `Meelin's own note (${o.split(":")[0]})`;
 }
@@ -313,7 +345,7 @@ const when = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 export const memoryRef = (m: Memory) => `${m.scope === "global" ? "g" : m.scope === "connected" ? "x" : "#"}${m.id}`;
 /** What a run was given, small enough to keep with its trace. */
 export interface UsedMemory { gone?: string[]; changed?: string[]; waiting?: boolean; disputed?: number; branch?: string; ref: string; kind: string; date: string; by: string; why: string; text: string }
-export const usedMemory = (m: Memory): UsedMemory => ({ ref: memoryRef(m), kind: m.kind, date: when(m.created_at), by: writtenBy(m.origin), why: m.why ?? "fits the request", ...(m.gone ? { gone: m.gone.slice(0, 3) } : {}), ...(m.changed ? { changed: m.changed.slice(0, 3) } : {}), ...(m.waiting ? { waiting: true } : {}), ...(m.disputed ? { disputed: m.disputed } : {}), ...(m.place?.branch ? { branch: m.place.branch } : {}), text: (m.title ? `${m.title}: ` : "") + m.text.replace(/\s+/g, " ").slice(0, 160) });
+export const usedMemory = (m: Memory): UsedMemory => ({ ref: memoryRef(m), kind: m.kind, date: when(m.created_at), by: writtenBy(m.origin, m.ok), why: m.why ?? "fits the request", ...(m.gone ? { gone: m.gone.slice(0, 3) } : {}), ...(m.changed ? { changed: m.changed.slice(0, 3) } : {}), ...(m.waiting ? { waiting: true } : {}), ...(m.disputed ? { disputed: m.disputed } : {}), ...(m.place?.branch ? { branch: m.place.branch } : {}), text: (m.title ? `${m.title}: ` : "") + m.text.replace(/\s+/g, " ").slice(0, 160) });
 
 /** The live memory that is similar to `id` and newer, if any. */
 export const newerThan = (db: Database, id: number): any => db.query(`SELECT m.* FROM memory_links l JOIN memories m ON m.id=l.src WHERE l.dst=? AND l.kind='newer' AND m.${LIVE} ORDER BY m.id DESC LIMIT 1`).get(id);
@@ -338,7 +370,7 @@ function withNewer(db: Database, rows: any[], waiting: (r: any) => boolean): any
  */
 export function remember(
   ctx: Ctx,
-  m: { kind: MemoryKind; text: string; title?: string; files?: string[]; tags?: string[]; origin?: string; replaces?: number; /** It may correct this note: a person is asked. */ corrects?: number; /** The checkout it is about, if that is not the project's own folder. */ cwd?: string },
+  m: { kind: MemoryKind; text: string; title?: string; files?: string[]; tags?: string[]; origin?: string; replaces?: number; /** It may correct this note: a person is asked. */ corrects?: number; /** When it stops being true. */ until?: number | null; /** The checkout it is about, if that is not the project's own folder. */ cwd?: string },
 ): { id: number; created: boolean; similar?: { id: number; text: string }; /** It is known but not used: another note took its place, or a person switched it off (then it is its own id). */ retired?: { by: number; text: string }; /** A person has to approve it first. */ waiting?: boolean; /** The note it takes the place of once a person agrees. */ asks?: number } {
   const db = openDb(ctx);
   if (m.replaces != null && !db.query("SELECT 1 FROM memories WHERE id=? AND title IS NULL").get(m.replaces)) throw new Error(`cannot replace #${m.replaces}: no such note in this workspace`);
@@ -375,7 +407,8 @@ export function remember(
   if (known) {
     // Switched off by a person: nothing that is noted again changes that, nor does it take another note's place.
     if (db.query("SELECT 1 FROM memory_links WHERE src=? AND dst=? AND kind='replaces'").get(known.id, known.id)) return { id: known.id, created: false, retired: { by: known.id, text: known.text } };
-    db.query("UPDATE memories SET strength=MIN(strength+0.5, 10), last_seen=unixepoch(), place=COALESCE(?, place), ok=COALESCE(?, ok) WHERE id=?").run(about, !m.origin || m.origin === "user" ? 1 : ok, known.id); // true here, now
+    db.query("UPDATE memories SET strength=MIN(strength+0.5, 10), last_seen=unixepoch(), place=COALESCE(?, place), ok=COALESCE(?, ok), until=COALESCE(?, CASE WHEN ? AND until<=unixepoch() THEN NULL ELSE until END) WHERE id=?").run(about, !m.origin || m.origin === "user" ? 1 : ok, m.until ?? null, byPerson || ok ? 1 : 0, known.id);
+    if (byPerson || ok) db.query("INSERT INTO memory_log(memory_id, what) VALUES (?, 'approved')").run(known.id); // true here, now
     // Said again after something else had taken its place: it is the current statement once more. A note that was retired
     // on purpose comes back only when a person says it, or an agent names the note it corrects. Repeating it is not enough.
     for (const l of db.query("SELECT l.src, l.kind, m.origin, m.created_at FROM memory_links l JOIN memories m ON m.id=l.src WHERE l.dst=? AND l.kind IN ('newer','replaces')").all(known.id) as any[])
@@ -398,8 +431,8 @@ export function remember(
   const similar = cands.filter((c) => !c.title && c.id !== m.replaces && jaccard(ts, terms(c.text)) >= 0.5); // only marks age, so it may be generous
   for (const c of similar) { const n = newerThan(db, c.id); if (n && n.id !== m.replaces && !similar.some((x) => x.id === n.id)) similar.push(n); } // what already corrected it counts too
   const r = db
-    .query("INSERT INTO memories(title,kind,text,files,tags,origin,place,ok) VALUES(?,?,?,?,?,?,?,?) RETURNING id")
-    .get(m.title ?? null, kind, text, JSON.stringify(m.files ?? []), JSON.stringify(m.tags ?? []), m.origin ?? "user", about, ok) as any;
+    .query("INSERT INTO memories(title,kind,text,files,tags,origin,place,ok,until) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id")
+    .get(m.title ?? null, kind, text, JSON.stringify(m.files ?? []), JSON.stringify(m.tags ?? []), m.origin ?? "user", about, ok, m.until ?? null) as any;
   linkMemory(ctx, r.id);
   for (const c of similar) at >= saidAt(db, c.origin, c.created_at) ? link.run(r.id, c.id, "newer") : link.run(c.id, r.id, "newer");
   if (replaces != null) {
@@ -555,7 +588,7 @@ export function recall(ctx: Ctx, query: string, k = 8, kinds?: MemoryKind[], opt
   const all = withNewer(db, [...scored, ...extra], (r) => waits(ctx, r)).sort((a, b) => place(a) - place(b)); // the sort keeps the order otherwise
   const found = all.filter((r) => !bySelf.has(r.id) && !here(r).stale).map((r) => r.id);
   if (found.length) db.query(`UPDATE memories SET hits=hits+1 WHERE id IN (${found.map(() => "?").join(",")})`).run(...found);
-  const local = all.map((r) => { const { gone } = here(r), { here: _, ...rest } = r, m = rowToMemory(rest), changed = compare.changed(m.text, m.place), other = disputedBy(db, m.id); return { ...m, ...(gone.length ? { gone } : {}), ...(changed.length ? { changed } : {}), ...(waits(ctx, m) ? { waiting: true } : {}), ...(other ? { disputed: other } : {}) }; });
+  const local = all.map((r) => { const { gone } = here(r), { here: _, ...rest } = r, m = rowToMemory(rest), changed = compare.changed(m.text, m.place), other = disputedBy(db, m.id), old = confirmedDays(db, m); return { ...m, ...(old > OLD_DAYS && !COUNTED.test(m.origin ?? "") ? { old } : {}), ...(gone.length ? { gone } : {}), ...(changed.length ? { changed } : {}), ...(waits(ctx, m) ? { waiting: true } : {}), ...(other ? { disputed: other } : {}) }; });
   // Cross-workspace knowledge: the global brain is always consulted; connected brains when brain.searchAlways (default) or asked.
   // Together they fill up to a third of the budget (half for an explicit brain search), skipping what this repo already knows.
   const refs = connectedBrains(ctx).filter((r) => r.scope === "global" || opts.external || ctx.config.brain?.searchAlways !== false);
@@ -588,14 +621,14 @@ export function forget(ctx: Ctx, id: number) {
 }
 
 export function formatMemories(ms: Memory[]): string {
-  return ms.map((m) => `- [${m.kind}#${m.scope === "global" ? "g" : m.scope === "connected" ? "x" : ""}${m.id}${m.title ? ` "${m.title}"` : ""}${m.via ? ` via ${m.via}` : ""}${m.newerId ? `; older than the similar #${m.newerId}, which wins where they disagree` : ""}; ${when(m.created_at)}, ${writtenBy(m.origin)}${m.gone ? `; NOT IN THIS CHECKOUT: ${m.gone.slice(0, 3).join(", ")}${m.place?.branch ? ` (written on branch ${m.place.branch})` : ""}` : ""}${m.changed ? `; CHANGED SINCE: ${m.changed.slice(0, 3).join(", ")}` : ""}${m.waiting ? "; NOT CONFIRMED by the user" : ""}${m.disputed ? `; #${m.disputed} may correct it, not decided yet` : ""}] ${m.text.slice(0, 600)}${m.files.length ? ` (files: ${m.files.join(", ")})` : ""}`).join("\n");
+  return ms.map((m) => `- [${m.kind}#${m.scope === "global" ? "g" : m.scope === "connected" ? "x" : ""}${m.id}${m.title ? ` "${m.title}"` : ""}${m.via ? ` via ${m.via}` : ""}${m.newerId ? `; older than the similar #${m.newerId}, which wins where they disagree` : ""}; ${when(m.created_at)}, ${writtenBy(m.origin, m.ok)}${m.gone ? `; NOT IN THIS CHECKOUT: ${m.gone.slice(0, 3).join(", ")}${m.place?.branch ? ` (written on branch ${m.place.branch})` : ""}` : ""}${m.changed ? `; CHANGED SINCE: ${m.changed.slice(0, 3).join(", ")}` : ""}${m.old ? `; nobody confirmed it for ${m.old} days` : ""}${m.until ? `; true until ${dayOf(m.until)}` : ""}${m.waiting ? "; NOT CONFIRMED by the user" : ""}${m.disputed ? `; #${m.disputed} may correct it, not decided yet` : ""}] ${m.text.slice(0, 600)}${m.files.length ? ` (files: ${m.files.join(", ")})` : ""}`).join("\n");
 }
 
 /* ------------------------------------------------------------------ reflection */
 
 const REFLECT_SYSTEM = `You are the memory consolidation system of a coding harness working on ONE codebase.
 Read a finished agent session and extract durable knowledge that will help FUTURE sessions on this codebase.
-Return JSON: {"memories":[{"kind":"fact|lesson|pitfall|preference|decision","text":"...","files":["path"],"tags":["..."]}],
+Return JSON: {"memories":[{"kind":"fact|lesson|pitfall|preference|decision","text":"...","files":["path"],"tags":["..."],"until":"YYYY-MM-DD, only if the session names a day after which this stops being true"}],
 "skill": null | {"name":"kebab-case","description":"when to use (one line)","body":"markdown step-by-step playbook"},
 "tool": null | {"name":"snake_case","description":"...","why":"repeated pattern observed"}}
 Rules:
@@ -620,6 +653,8 @@ const REFLECT_CLAIM_MS = 35 * 60_000, REFLECT_MAX_FAILS = 12;
 interface ReflectState { fails: number; until: number; claimed?: boolean }
 const reflectState = (db: ReturnType<typeof openDb>, id: number): ReflectState => JSON.parse(kvGet(db, `reflect.${id}`) ?? '{"fails":0,"until":0}');
 
+/** A date from a model: only a real one counts, and only one that is still ahead. */
+export const ends = (s: unknown): { until: number } | null => { try { const t = typeof s === "string" ? endOf(s) : null; return t && t > Date.now() / 1000 ? { until: t } : null; } catch { return null; } };
 /** Notes in use that a session may have shown to be wrong: the rules, and what shares words with it. Reading them here is no use of them. */
 function related(ctx: Ctx, about: string): Memory[] {
   const db = openDb(ctx), ts = terms(about);
@@ -675,7 +710,7 @@ export async function reflectSession(ctx: Ctx, sessionId: number, opts: { force?
   let n = 0;
   for (const m of out?.memories ?? []) {
     if (!m?.text) continue;
-    remember(ctx, { kind: m.kind, text: m.text, files: m.files, tags: m.tags, origin: `session:${sessionId}`, ...(retired.some((r) => r.by === m.replaces && r.old !== r.now) && getMemory(ctx, m.replaces) ? { replaces: m.replaces } : known.some((k) => k.id === m.corrects) ? { corrects: m.corrects } : {}) });
+    remember(ctx, { kind: m.kind, text: m.text, files: m.files, tags: m.tags, origin: `session:${sessionId}`, ...(retired.some((r) => r.by === m.replaces && r.old !== r.now) && getMemory(ctx, m.replaces) ? { replaces: m.replaces, ...ends(m.until) } : ends(m.until) ? { ...ends(m.until), ...(known.some((k) => k.id === m.corrects) ? { corrects: m.corrects } : {}) } : known.some((k) => k.id === m.corrects) ? { corrects: m.corrects } : {}) });
     n++;
   }
   const result: Reflection = { memories: n, tokensIn, tokensOut };

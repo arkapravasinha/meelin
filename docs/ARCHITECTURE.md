@@ -122,6 +122,9 @@ gate → cards on the board → after approval, tracks success rate, rolls back 
 - **Code that changed** (`src/place.ts`): a note also keeps fingerprints of the code it is about (the named function or constant, or the lines that share words with it). When these differ, the agent is told to read that code first; the note is not ranked lower. Edits elsewhere in the file do not count. Notes written by version 0.6 or older have no fingerprints until someone confirms them.
 - **Approval** (`waits` in `src/brain.ts`, `src/review.ts`): with `brain.approve: "rules"` (default) an agent's preference or decision is only a marked hint until a person agrees. `"all"` holds back everything agents wrote, `"off"` nothing; a project's own config can only make it stricter. A note that matches what the person typed in that session is approved already (`sessions.said`; attached files, cards, jobs, comments and texts over 2,000 characters do not count).
 - **New over old**: an unapproved note never retires one in use. It leaves an `asks` link, and a person decides: `replaces` or `both`. Such questions come from similar wording (`newer`), from `remember` with `replaces`, from the reflector (`corrects`), and from `meelin memory check`. Models only ask, they decide nothing.
+- **Looking before use**: `RunOpts.review` gets the recalled notes before the prompt is built (`reviewRecalled` in `src/review.ts`). Only the terminal chat sets it.
+- **Memory diff**: triggers in `src/db.ts` write `memory_log` (edits with the old text, replacements, on/off, deletions without text), so every way of changing a note is covered. `src/diff.ts` compares words and lines without git.
+- **End dates**: `memories.until`. An expired note is out of `LIVE`, like a replaced one. An agent repeating it does not bring it back; a person or a new date does.
 - **Which memories were used**: kept with the `retrieve` span and sent as the event `memories_used`.
 
 ## 5. Multi-agent collaboration

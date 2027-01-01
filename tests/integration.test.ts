@@ -371,8 +371,9 @@ describe.skipIf(!POSIX)("the chat in a terminal", () => {
     const t = w.tty(["chat"]); open.push(t.kill);
     await t.see("›"); t.type("start\r"); await until(() => m.calls.length === 1);
     t.type("use tabs please"); await t.see("+ use tabs please"); t.type("\r"); await t.see("+ you: use tabs please");
-    await t.see("Noted.");
-    expect(said(m.calls[1])).toContain("use tabs please");
+    t.type("/memory\r"); await t.see("/memory runs after this answer");
+    await t.see("Noted."); await t.see("empty");
+    expect(said(m.calls[1])).toContain("use tabs please"); expect(said(m.calls[1])).not.toContain("/memory");
     await Bun.sleep(300); t.type("again\r"); await until(() => m.calls.length === 3); t.type("\x03"); await t.see(/stopped/i);
     await Bun.sleep(300); t.type("/exit\r"); expect(await t.exited).toBe(0);
   }, 90000);

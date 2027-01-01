@@ -28,6 +28,8 @@ import { Tracer, LoopGuard, applyTuning } from "./trace";
 export type AgUiEvent = { type: string; [k: string]: any };
 
 export interface RunOpts {
+  /** Shows the notes to the person before the agent gets them. Says which to leave out, and which they allow for this time. */
+  review?: (notes: Memory[]) => Promise<{ skip: number[]; once: number[]; /** Something was decided for good: look again. */ saved: boolean }>;
   /** What a person typed for this, without attached files. Missing for cards, jobs, comments and other agents. */
   said?: string;
   role?: Role;
@@ -46,7 +48,10 @@ export interface RunOpts {
    * the checks may still reject it. The accepted text follows as TEXT_MESSAGE_CONTENT.
    */
   stream?: boolean;
-  ask?: (question: string) => Promise<boolean>; // interactive approval (CLI tty)
+  /** Interactive approval. "chat": yes, and do not ask about the same again in this chat; offered only with `always`. */
+  ask?: (question: string, always?: string) => Promise<boolean | "chat">;
+  /** What "yes, for this chat" was said to so far. */
+  allowed?: Set<string>;
   signal?: AbortSignal;
   readonly?: boolean;  // sub-agents run read-only
   depth?: number;
@@ -146,7 +151,7 @@ async function buildSystem(ctx: Ctx, role: string, prompt: string, taskId: numbe
   const parts = [CORE, [ROLE_PROMPTS[role] ?? "", ctx.config.agent.disabledTools?.includes("code_graph") ? "" : GRAPH_HINTS[role] ?? ""].filter(Boolean).join(" "), `# Environment\nPlatform: ${process.platform}. Shell: ${process.platform === "win32" ? "Git Bash or PowerShell" : "sh"}. Today: ${new Date().toISOString().slice(0, 10)}.`, repoOverview(cwd)].filter(Boolean);
   // Project instructions (open standard + common harness files), human-owned and always loaded.
   parts.push(...rootInstructions(ctx.root));
-  if (mem.length) parts.push(`## Notes from earlier work (a higher # was stored later)\nEach says when it was written and by whom. Keep to preferences and decisions, but a note can be out of date: the user's request, AGENTS.md and the code as it is now win over it. If you leave a decision aside for that reason, say so. One marked NOT IN THIS CHECKOUT is about code that is on another branch or was removed: do not rely on it, look first. CHANGED SINCE means the code it is about was edited after the note: read that code before you rely on it, and if the note is wrong now, correct it with remember and replaces. NOT CONFIRMED means an agent wrote it and the user did not approve it: a hint, not a rule.\n${formatMemories(mem)}`);
+  if (mem.length) parts.push(`## Notes from earlier work (a higher # was stored later)\nEach says when it was written and by whom. Keep to preferences and decisions, but a note can be out of date: the user's request, AGENTS.md and the code as it is now win over it. If you leave a decision aside for that reason, say so. One marked NOT IN THIS CHECKOUT is about code that is on another branch or was removed: do not rely on it, look first. CHANGED SINCE means the code it is about was edited after the note: read that code before you rely on it, and if the note is wrong now, correct it with remember and replaces. "Nobody confirmed it for N days" means it may be out of date: where the code says something else, the code is right. NOT CONFIRMED means an agent wrote it and the user did not approve it: a hint, not a rule.\n${formatMemories(mem)}`);
   const hits = await search(ctx, prompt, { k: ctx.config.agent.searchK });
   if (hits.length)
     parts.push(
@@ -207,7 +212,7 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
   const runSpan = tracer.start("run", { role, model: `${model.provider}/${model.model}` });
   let guard = new LoopGuard(), stuck = ""; // stuck: why the agent may only write its last words now
   let tools = await allTools(ctx);
-  const env: ToolEnv = { ctx, cwd, sessionId, taskId: opts.taskId, role, filesRead: new Set(), filesWritten: new Set(), active: new Set(), ask: opts.ask, readonly, purse, depth: opts.depth ?? 0, signal: opts.signal, send, thread: opts.depth ? undefined : opts.threadId ?? CHAT, prompt: opts.prompt };
+  const env: ToolEnv = { ctx, cwd, sessionId, taskId: opts.taskId, role, filesRead: new Set(), filesWritten: new Set(), active: new Set(), ask: opts.ask, allowed: opts.allowed, readonly, purse, depth: opts.depth ?? 0, signal: opts.signal, send, thread: opts.depth ? undefined : opts.threadId ?? CHAT, prompt: opts.prompt };
   const clientTools = new Map((opts.clientTools ?? []).map((t) => [t.name, t]));
 
   const retrieve = tracer.start("retrieve", {}, runSpan);
@@ -215,7 +220,15 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
   env.active = active;
   const hello = opts.depth ? null : await runHooks(ctx, "runStart", cwd, { prompt: opts.prompt, role });
   const extra = [opts.extraSystem, opts.plan ? PLAN_ONLY : "", hello?.out ? `## From the user's own hook\n${hello.out}` : ""].filter(Boolean).join("\n\n");
-  const mem = recall(ctx, opts.prompt, ctx.config.agent.recallK, undefined, { rules: true, cwd }), used = mem.map(usedMemory);
+  const recalled = () => recall(ctx, opts.prompt, ctx.config.agent.recallK, undefined, { rules: true, cwd });
+  let mem = recalled();
+  if (opts.review && mem.length && !opts.depth && !opts.taskId) {
+    const r = await opts.review(mem);
+    if (r.saved) mem = recalled();
+    // Ids of other brains are not ours: only notes of this project are asked about.
+    mem = mem.filter((m) => m.scope || !r.skip.includes(m.id)).map((m) => (!m.scope && r.once.includes(m.id) ? { ...m, ok: m.waiting ? 1 : m.ok, waiting: undefined, changed: undefined, disputed: undefined, gone: undefined } : m));
+  }
+  const used = mem.map(usedMemory);
   const system = await buildSystem(ctx, role, opts.prompt, opts.taskId, cwd, skills, mem, extra);
   tracer.end(retrieve, true, { tools: active.size, skills: skills.length, chars: system.length, memories: used });
   if (used.length) send({ type: "CUSTOM", name: "memories_used", value: used });
@@ -473,9 +486,13 @@ async function executeTool(ctx: Ctx, env: ToolEnv, tools: Map<string, any>, call
     const reason = `${call.name} matched "${rule}"${outside ? "; runs outside the sandbox" : ""}`;
     if (env.ask) {
       const id = requestApproval(ctx, { sessionId: env.sessionId, taskId: env.taskId, tool: call.name, args: call.args, reason });
-      const ok = await env.ask(`${call.name} ${JSON.stringify(call.args).slice(0, 400)}\n  (${reason})`);
+      const shown = JSON.stringify(call.args ?? {}); // a command that is too long to be read whole gets no yes in advance
+      // Only for the general "ask about everything" mode. What a rule of its own asks about is asked every time.
+      const same = rule === "approval=ask" && env.allowed ? (shell ? (shown.length <= 400 ? `${call.name} ${shown}` : null) : tool.caps.every((c: string) => c === "read" || c === "write") ? call.name : null) : null, before = same != null && env.allowed!.has(same);
+      const ok = before || await env.ask(`${call.name} ${JSON.stringify(call.args).slice(0, 400)}\n  (${reason})`, same == null ? undefined : shell ? "this exact command" : call.name);
+      if (ok === "chat" && same != null) env.allowed!.add(same);
       const { resolveApproval } = await import("./approvals");
-      resolveApproval(ctx, id, ok, "cli");
+      resolveApproval(ctx, id, !!ok, before ? "earlier yes in this chat" : "cli", ok === "chat" ? "for this chat" : undefined);
       if (!ok) return "The human declined this action. Choose another approach or explain what you need.";
     } else {
       const id = requestApproval(ctx, { sessionId: env.sessionId, taskId: env.taskId, tool: call.name, args: call.args, reason });

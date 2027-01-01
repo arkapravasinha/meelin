@@ -164,7 +164,7 @@ describe("code that changed since", () => {
 });
 
 describe("the review in the terminal", () => {
-  const plain = { b: (s: string) => s, d: (s: string) => s, y: (s: string) => s, cy: (s: string) => s };
+  const plain = { b: (s: string) => s, d: (s: string) => s, y: (s: string) => s, cy: (s: string) => s, g: (s: string) => s, r: (s: string) => s };
   test("asks one by one; each answer does what it says", async () => {
     const c = makeCtx({ "a.ts": "export const limit = 5;\n" });
     const use = remember(c, { kind: "decision", text: RULE, origin: session(c) }).id, never = remember(c, { kind: "preference", text: "Answer in Klingon", origin: session(c) }).id, word = remember(c, { kind: "decision", text: "Deploy on Mondays", origin: session(c) }).id;

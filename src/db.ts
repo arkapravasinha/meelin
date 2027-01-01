@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS memory_links (
   PRIMARY KEY (src, dst, kind)
 );
 CREATE INDEX IF NOT EXISTS memory_links_dst ON memory_links(dst);
+-- What happened to notes, for \`meelin memory diff\`. Written by the database itself, so that no way of changing a note is missed.
+-- A deleted note leaves no text behind: it may have been deleted because of what it said.
+CREATE TABLE IF NOT EXISTS memory_log (
+  id INTEGER PRIMARY KEY, memory_id INTEGER NOT NULL, what TEXT NOT NULL, -- edited | replaced | off | on | approved | deleted
+  old TEXT, by INTEGER, at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS memory_log_note ON memory_log(memory_id);
+CREATE TRIGGER IF NOT EXISTS memory_log_edit AFTER UPDATE OF text ON memories WHEN OLD.text IS NOT NEW.text BEGIN INSERT INTO memory_log(memory_id, what, old) VALUES (OLD.id, 'edited', OLD.text); END;
+CREATE TRIGGER IF NOT EXISTS memory_log_replace AFTER INSERT ON memory_links WHEN NEW.kind='replaces' BEGIN INSERT INTO memory_log(memory_id, what, by) VALUES (NEW.dst, CASE WHEN NEW.src=NEW.dst THEN 'off' ELSE 'replaced' END, NEW.src); END;
+CREATE TRIGGER IF NOT EXISTS memory_log_on AFTER DELETE ON memory_links WHEN OLD.kind='replaces' AND EXISTS (SELECT 1 FROM memories WHERE id=OLD.dst) BEGIN INSERT INTO memory_log(memory_id, what) VALUES (OLD.dst, 'on'); END;
+CREATE TRIGGER IF NOT EXISTS memory_log_delete AFTER DELETE ON memories BEGIN DELETE FROM memory_log WHERE memory_id=OLD.id; INSERT INTO memory_log(memory_id, what) VALUES (OLD.id, 'deleted'); END;
 
 -- Search learning: which files actually helped for which query terms.
 CREATE TABLE IF NOT EXISTS file_affinity (
@@ -253,7 +264,7 @@ export function openDbAt(path: string): Database {
   for (const end = Date.now() + 5000; ; Bun.sleepSync(10 + Math.random() * 40)) {
     try { db.exec(SCHEMA); break; } catch (e: any) { if (!/locked|busy/i.test(`${e?.message} ${e?.code}`) || Date.now() > end) { db.close(); throw e; } }
   }
-  for (const m of ["ALTER TABLE sessions ADD COLUMN tokens_cached INTEGER DEFAULT 0", "ALTER TABLE graph_refs ADD COLUMN recv TEXT", "ALTER TABLE forged_tools ADD COLUMN candidate TEXT", "ALTER TABLE forged_tools ADD COLUMN prints TEXT", "ALTER TABLE loops ADD COLUMN until_words TEXT", "ALTER TABLE sessions ADD COLUMN thread TEXT", "ALTER TABLE sessions ADD COLUMN cost REAL", "ALTER TABLE sessions ADD COLUMN head TEXT", "ALTER TABLE memories ADD COLUMN place TEXT", "ALTER TABLE sessions ADD COLUMN said TEXT", "ALTER TABLE memories ADD COLUMN ok INTEGER; UPDATE memories SET ok=0", "CREATE INDEX IF NOT EXISTS sessions_thread ON sessions(thread)"]) { try { db.exec(m); } catch {} } // additive migrations
+  for (const m of ["ALTER TABLE sessions ADD COLUMN tokens_cached INTEGER DEFAULT 0", "ALTER TABLE graph_refs ADD COLUMN recv TEXT", "ALTER TABLE forged_tools ADD COLUMN candidate TEXT", "ALTER TABLE forged_tools ADD COLUMN prints TEXT", "ALTER TABLE loops ADD COLUMN until_words TEXT", "ALTER TABLE sessions ADD COLUMN thread TEXT", "ALTER TABLE sessions ADD COLUMN cost REAL", "ALTER TABLE sessions ADD COLUMN head TEXT", "ALTER TABLE memories ADD COLUMN place TEXT", "ALTER TABLE sessions ADD COLUMN said TEXT", "ALTER TABLE memories ADD COLUMN until INTEGER", "ALTER TABLE memories ADD COLUMN ok INTEGER; UPDATE memories SET ok=0", "CREATE INDEX IF NOT EXISTS sessions_thread ON sessions(thread)"]) { try { db.exec(m); } catch {} } // additive migrations
   cache.set(path, db);
   return db;
 }

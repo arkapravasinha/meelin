@@ -49,11 +49,11 @@ export const HARD_DENY = [
 export function personOnly(cmd: string, pos: string[]): boolean {
   const sub = pos[0];
   if (["approve", "deny", "trust", "use", "init", "setup", "update", "upgrade", "login", "logout", "undo", "redo", "hooks", "acp"].includes(cmd)) return true;
-  if (cmd === "forge" || cmd === "skills") return !!sub && !["ls", "list", "show"].includes(sub);
+  if (cmd === "forge" || cmd === "skills") return !!sub && !["ls", "list", "show", "diff"].includes(sub);
   if (cmd === "config") return !!sub && sub !== "get";
   if (cmd === "providers") return !!sub && !["ls", "list", "test"].includes(sub);
   if (cmd === "mcp") return !!sub && !["ls", "list", "test", "serve"].includes(sub);
-  if (cmd === "memory") return ["share", "promote", "keep", "forget", "edit", "off", "on", "approve", "replace", "both"].includes(sub);
+  if (cmd === "memory") return ["share", "promote", "keep", "forget", "edit", "off", "on", "approve", "replace", "both", "until"].includes(sub);
   if (cmd === "brain") return !!sub && !["ls", "list", "search", "show", "status", "new"].includes(sub);
   if (cmd === "agents") return ["accept", "dismiss"].includes(sub);
   if (cmd === "spec") return ["approve", "build", "loop"].includes(sub);
