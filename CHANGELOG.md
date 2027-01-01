@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 (2027-01-01)
+
+### New
+
+- Look at doubtful notes before the agent gets them, see what changed in memory and tools, notes with a last day, and fewer questions (b2d245c)
+- You approve what becomes a rule, and review notes one by one: new rules, notes that disagree, and notes about code that changed (7333218)
+
 ## 0.6.0 (2026-12-31)
 
 ### New
