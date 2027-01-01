@@ -253,7 +253,7 @@ export function openDbAt(path: string): Database {
   for (const end = Date.now() + 5000; ; Bun.sleepSync(10 + Math.random() * 40)) {
     try { db.exec(SCHEMA); break; } catch (e: any) { if (!/locked|busy/i.test(`${e?.message} ${e?.code}`) || Date.now() > end) { db.close(); throw e; } }
   }
-  for (const m of ["ALTER TABLE sessions ADD COLUMN tokens_cached INTEGER DEFAULT 0", "ALTER TABLE graph_refs ADD COLUMN recv TEXT", "ALTER TABLE forged_tools ADD COLUMN candidate TEXT", "ALTER TABLE forged_tools ADD COLUMN prints TEXT", "ALTER TABLE loops ADD COLUMN until_words TEXT", "ALTER TABLE sessions ADD COLUMN thread TEXT", "ALTER TABLE sessions ADD COLUMN cost REAL", "ALTER TABLE sessions ADD COLUMN head TEXT", "ALTER TABLE memories ADD COLUMN place TEXT", "CREATE INDEX IF NOT EXISTS sessions_thread ON sessions(thread)"]) { try { db.exec(m); } catch {} } // additive migrations
+  for (const m of ["ALTER TABLE sessions ADD COLUMN tokens_cached INTEGER DEFAULT 0", "ALTER TABLE graph_refs ADD COLUMN recv TEXT", "ALTER TABLE forged_tools ADD COLUMN candidate TEXT", "ALTER TABLE forged_tools ADD COLUMN prints TEXT", "ALTER TABLE loops ADD COLUMN until_words TEXT", "ALTER TABLE sessions ADD COLUMN thread TEXT", "ALTER TABLE sessions ADD COLUMN cost REAL", "ALTER TABLE sessions ADD COLUMN head TEXT", "ALTER TABLE memories ADD COLUMN place TEXT", "ALTER TABLE sessions ADD COLUMN said TEXT", "ALTER TABLE memories ADD COLUMN ok INTEGER; UPDATE memories SET ok=0", "CREATE INDEX IF NOT EXISTS sessions_thread ON sessions(thread)"]) { try { db.exec(m); } catch {} } // additive migrations
   cache.set(path, db);
   return db;
 }

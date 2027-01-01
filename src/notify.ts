@@ -15,6 +15,7 @@ export const NOTIFY_EVENTS: Record<string, (d: any) => { title: string; body: st
   "forge.pending": (d) => ({ title: `Forged tool awaiting approval`, body: `${d.name} v${d.version}` }),
   "forge.changed": (d) => ({ title: `A self-made tool was changed on disk`, body: `${d.name} does not run until you approve the new code: meelin forge approve ${d.name}`, urgent: true }),
   "forge.disabled": (d) => ({ title: `Forged tool auto-disabled`, body: d.name }),
+  "memory.waiting": (d) => ({ title: d.asks ? "An agent wants to correct a note" : "A new rule waits for your OK", body: `${d.text}\nDecide with: meelin memory review` }),
   "memory.shareable": (d) => ({ title: d.ids.length > 1 ? `${d.ids.length} notes could help in all your projects` : "A note could help in all your projects", body: `${d.text}\nDecide with: meelin memory` }),
   "ui.pending": (d) => ({ title: `UI change awaiting approval`, body: d.title ?? d.id }),
   "job.failed": (d) => ({ title: `Job failed: ${d.name}`, body: d.error ?? "" }),

@@ -10,6 +10,7 @@ import { decideProposal, listProposals, proposeRule } from "../src/agentsmd";
 import { copiedUnasked, getMemory, globalCtx, keepHere, listGlobalMemories, promoteMemory, recall, reflectSession, remember, shareable, silentMemories, suggestSharing, switchMemory, updateMemory } from "../src/brain";
 import type { Ctx } from "../src/config";
 import { openDb } from "../src/db";
+import { approveMemory, reviewList } from "../src/review";
 import { approved, doneText, doneWhen, noProgress } from "../src/loop";
 import { personOnly } from "../src/approvals";
 import { setChatOverride } from "../src/providers";
@@ -42,7 +43,9 @@ describe("a correction", () => {
     remember(one.c, { kind: "decision", text: TABS });
     expect(texts(one.c, "indentation")).toEqual([TABS]);
     const two = corrected();
-    expect(remember(two.c, { kind: "decision", text: TABS, origin: session(two.c), replaces: two.b }).retired).toBeUndefined();
+    expect(remember(two.c, { kind: "decision", text: TABS, origin: session(two.c), replaces: two.b })).toMatchObject({ id: two.a, asks: two.b });
+    expect(texts(two.c, "indentation")).toEqual([SPACES]); // asked, not done
+    approveMemory(two.c, two.a);
     expect(texts(two.c, "indentation")).toEqual([TABS]);
   });
   test("the same in other words stays retired too, but new facts are never lost", () => {
@@ -64,6 +67,8 @@ describe("a correction", () => {
     expect(seen).toContain(`"${TABS}", replaced by #${b} "${SPACES}"`);
     expect(silentMemories(c).has(other)).toBe(false);
     await reflect([{ kind: "decision", text: TABS, replaces: b }]);
+    expect(reviewList(c).find((i) => i.type === "pair" && i.why)).toMatchObject({ newer: { id: a }, older: { id: b } });
+    approveMemory(c, a);
     expect(silentMemories(c).get(b)).toBe("replaced");
     expect(silentMemories(c).has(a)).toBe(false);
   });

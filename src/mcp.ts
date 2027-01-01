@@ -5,7 +5,7 @@
 import pkg from "../package.json";
 import type { Ctx } from "./config";
 import { search, formatHits } from "./search";
-import { recall, remember, formatMemories, retiredNote, MEMORY_KINDS } from "./brain";
+import { recall, remember, formatMemories, retiredNote, waitingNote, MEMORY_KINDS } from "./brain";
 import { createTask, listTasks, addComment } from "./tasks";
 import { findTools } from "./toolindex";
 import { indexCode } from "./indexer";
@@ -39,7 +39,7 @@ async function call(ctx: Ctx, name: string, a: any): Promise<string> {
   switch (name) {
     case "meelin_search": return formatHits(await search(ctx, a.query, { k: a.k ?? 8, kinds: a.kinds }));
     case "meelin_recall": return formatMemories(recall(ctx, a.query, 10)) || "No memories.";
-    case "meelin_remember": { const r = remember(ctx, { kind: a.kind, text: a.text, title: a.title, files: a.files, tags: a.tags, origin: "mcp" }); return r.retired ? retiredNote(r.id, r.retired) : r.created ? `Remembered #${r.id}` : `Reinforced #${r.id}`; }
+    case "meelin_remember": { const r = remember(ctx, { kind: a.kind, text: a.text, title: a.title, files: a.files, tags: a.tags, origin: "mcp" }); if (r.waiting) return waitingNote(r); return r.retired ? retiredNote(r.id, r.retired) : r.created ? `Remembered #${r.id}` : `Reinforced #${r.id}`; }
     case "meelin_task_create": { const t = createTask(ctx, { ...a, source: "mcp" }); return `MY-${t.id} created [${t.status}]`; }
     case "meelin_task_list": return listTasks(ctx, a.status).map((t) => `MY-${t.id} [${t.status}] ${t.title}`).join("\n") || "Empty.";
     case "meelin_task_comment": addComment(ctx, a.task_id, "mcp", a.body); return "ok";

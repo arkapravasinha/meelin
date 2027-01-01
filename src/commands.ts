@@ -38,6 +38,8 @@ export const COMMANDS: Command[] = [
   { group: "Brain", cmd: "meelin memory ls|add|forget|export", desc: "Manage memories", example: "meelin memory add preference \"Use pnpm, never npm\"" },
   { group: "Brain", cmd: "meelin sync [jira|email|meetings]", desc: "Pull connectors into the brain" },
   { group: "Brain", cmd: "meelin study [--all]", desc: "Folder-by-folder and chat-history study loop" },
+  { group: "Brain", cmd: "meelin memory review | check", desc: "Go through new rules, notes that disagree and notes about code that changed. check: a model looks for contradictions first" },
+  { group: "Brain", cmd: "meelin memory approve <id> | replace <keep> <drop> | both <a> <b>", desc: "The same decisions without questions", example: "meelin memory replace 9 4" },
   { group: "Brain", cmd: "meelin reflect", desc: "Turn finished sessions into memories, skills and tool ideas" },
   { group: "Self-improvement", cmd: "meelin learn", desc: "What Meelin has learned, from where, and whether it is improving" },
   { group: "Self-improvement", cmd: "meelin evolve", desc: "Nightly sweep: reflect, mine repeated work, decay, re-index tools, tune" },

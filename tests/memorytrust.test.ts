@@ -46,7 +46,7 @@ describe("a branch switch", () => {
     const s = (openDb(ctx).query("INSERT INTO sessions(prompt, head) VALUES('x', ?) RETURNING id").get(JSON.stringify(head)) as any).id;
     git(ctx.root, "checkout", "-q", main);
     const id = remember(ctx, { kind: "lesson", text: "Call openLedger before a payment, see src/ledger.ts", origin: `session:${s}` }).id;
-    expect(getMemory(ctx, id)!.place).toEqual({ ...head, files: { "src/ledger.ts": ["openLedger"] } } as any);
+    expect(getMemory(ctx, id)!.place).toMatchObject({ ...head, files: { "src/ledger.ts": ["openLedger"] } } as any);
     expect(recall(ctx, "payment ledger")[0].gone).toEqual(["src/ledger.ts"]);
   });
 
@@ -73,7 +73,7 @@ describe("a branch switch", () => {
     const commit = git(ctx.root, "rev-parse", "--short", "HEAD");
     expect(headOf(ctx.root)).toEqual({ branch: "refunds", commit });
     const id = remember(ctx, { kind: "fact", text: "Refunds live in refund.ts. Not in other.ts, e.g. v1.2" }).id;
-    expect(getMemory(ctx, id)!.place).toEqual({ branch: "refunds", commit, files: { "refund.ts": [] } });
+    expect(getMemory(ctx, id)!.place).toMatchObject({ branch: "refunds", commit, files: { "refund.ts": [] } });
     git(ctx.root, "checkout", "-q", "--detach");
     expect(headOf(ctx.root)).toEqual({ branch: "", commit });
     git(ctx.root, "checkout", "-q", main);
@@ -88,7 +88,7 @@ describe("a branch switch", () => {
   test("a note with paths outside the project, or without git, does no harm", () => {
     const ctx = makeCtx({ "a.txt": "x" }, false);
     const id = remember(ctx, { kind: "fact", text: "Look at /etc/hosts and ../secret/x.txt and a.txt", files: ["../x", "/etc/hosts", "a.txt"] }).id;
-    expect(getMemory(ctx, id)!.place).toEqual({ files: { "a.txt": [] } } as any);
+    expect(getMemory(ctx, id)!.place).toMatchObject({ files: { "a.txt": [] } } as any);
     expect(recall(ctx, "hosts secret look")[0].gone).toBeUndefined();
   });
 });

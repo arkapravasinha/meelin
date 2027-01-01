@@ -37,8 +37,9 @@ export async function serveAcp(input: AsyncIterable<Uint8Array | string>, write:
     const s = find(p.sessionId);
     if (s.stop) throw new RpcError(-32600, "this session is still working on the last message");
     const words: string[] = [], images: string[] = [];
+    const typed: string[] = [];
     for (const b of p.prompt ?? []) {
-      if (b.type === "text") words.push(b.text);
+      if (b.type === "text") { words.push(b.text); typed.push(b.text); }
       else if (b.type === "image" && b.data) images.push(b.data);
       else if (b.type === "resource" && b.resource?.text != null) words.push(`### ${b.resource.uri}\n\`\`\`\n${b.resource.text}\n\`\`\``);
       else if (b.type === "resource_link") { let f = b.uri; try { f = fileURLToPath(b.uri); } catch {} words.push(`(The user points to ${f}${b.name ? `, "${b.name}"` : ""})`); }
@@ -68,7 +69,7 @@ export async function serveAcp(input: AsyncIterable<Uint8Array | string>, write:
       return r?.outcome?.outcome === "selected" && r.outcome.optionId === "allow";
     };
     try {
-      const r = await runAgent(s.ctx, { prompt: got.prompt, images: [...images, ...got.images], history: s.history, threadId: s.id, plan: s.mode === "plan", signal: stop.signal, stream: true, onEvent: on, ask: allow });
+      const r = await runAgent(s.ctx, { said: typed.join("\n"), prompt: got.prompt, images: [...images, ...got.images], history: s.history, threadId: s.id, plan: s.mode === "plan", signal: stop.signal, stream: true, onEvent: on, ask: allow });
       s.history = repair(r.messages.slice(1).filter((m) => m.role !== "system"));
       if (stop.signal.aborted) return { stopReason: "cancelled" };
       if (r.status === "error") { if (/step limit/i.test(r.error ?? "")) return { stopReason: "max_turn_requests" }; throw new RpcError(-32603, r.error ?? "failed"); }

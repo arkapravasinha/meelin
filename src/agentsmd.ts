@@ -21,7 +21,7 @@ import { chatJson, resolveModel } from "./providers";
 import { redactKnownSecrets, looksSecret } from "./secrets";
 import { safePath, type Tool, type ToolEnv } from "./tools";
 import { decide } from "./approvals";
-import { getMemory, ruleKey, switchMemory } from "./brain";
+import { confirmMemory, getMemory, ruleKey, switchMemory } from "./brain";
 
 export const FILE = "AGENTS.md", REF_DIR = "docs/agents";
 const refPath = (dir: string) => `${REF_DIR}/${dir}.md`;
@@ -297,7 +297,8 @@ export function decideProposal(ctx: Ctx, id: number, accept: boolean, text?: str
   save(ctx, ps);
   const note = Number(/^memory #(\d+)$/.exec(p.source)?.[1]) || undefined;
   if (!note || !getMemory(ctx, note)) return;
-  if (!accept && off) switchMemory(ctx, note, false);
+  if (accept) confirmMemory(ctx, note);
+  else if (off) switchMemory(ctx, note, false);
   return note;
 }
 

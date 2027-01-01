@@ -13,6 +13,7 @@ import { openDb, onEvent, kvGet, kvSet, emit, brainPath } from "./db";
 import { WorkspaceSet, listWorkspaces, workspaceId } from "./workspaces";
 import * as tasks from "./tasks";
 import { search } from "./search";
+import { decide, findConflicts, reviewList } from "./review";
 import { listMemories, memoryGraph, getMemory, updateMemory, remember, forget, recall } from "./brain";
 import { listApprovals, resolveApproval } from "./approvals";
 import { listForged, approveTool, setToolStatus, rollbackTool, moveTool, moveSkill, listSkills, setSkillStatus } from "./forge";
@@ -222,6 +223,7 @@ async function agui(ctx: Ctx, req: Request) {
     await runAgent(ctx, {
       role: input.forwardedProps?.role ?? "default",
       prompt: got.prompt,
+      said: saved ? lastUser?.content : undefined, // from our own dashboard; what other clients send may come from anywhere
       images,
       history: kept,
       plan: opts.plan === true,
@@ -322,6 +324,16 @@ async function route(ctx: Ctx, req: Request, url: URL, p: string): Promise<Respo
     return json(q ? recall(ctx, q, 40) : listMemories(ctx, 500));
   }
   if (p === "/api/memories" && m === "POST") return json(remember(ctx, { ...(await body()), origin: "user" } as any));
+  if (p === "/api/memories/review" && m === "GET") return json(reviewList(ctx));
+  if (p === "/api/memories/check" && m === "POST") return json(await findConflicts(ctx));
+  if (p === "/api/memories/review" && m === "POST") {
+    // Decided on what the person saw: if it is settled by now, or was reworded, they have to look again.
+    const b: any = await body(), same = (x: any, y: any) => x?.id === y?.id && x?.text === y?.text;
+    const item = reviewList(ctx).find((i) => i.type === b.type && (i.type === "pair" ? same(i.newer, b.newer) && same(i.older, b.older) : same(i.note, b.note)));
+    if (!item) return json({ error: "this changed in the meantime: look again" }, 409);
+    const said = decide(ctx, item, String(b.key), typeof b.text === "string" ? b.text : undefined);
+    return said ? json({ said }) : json({ error: "unknown answer" }, 400);
+  }
   if (p === "/api/memories/graph") return json(memoryGraph(ctx));
   if (/^\/api\/memories\/\d+$/.test(p)) {
     const mid = id(/(\d+)$/);

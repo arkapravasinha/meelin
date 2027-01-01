@@ -202,7 +202,8 @@ export class LivePrinter {
       this.draft += add;
       this.prose(add);
       this.set("Writing");
-    } else if (name === "memories_used") this.note(`  ${v.length} note${v.length > 1 ? "s" : ""} from memory: ${v.slice(0, 4).map((m: any) => m.ref).join(" ")}${v.length > 4 ? " …" : ""} · /memory used`, c.d);
+    } else if (name === "memories_used") this.note(`  ${v.length} note${v.length > 1 ? "s" : ""} from memory: ${v.slice(0, 4).map((m: any) => m.ref).join(" ")}${v.length > 4 ? " …" : ""}${v.some((m: any) => m.changed || m.gone) ? " (some about code that changed)" : ""} · /memory used`, c.d);
+    else if (name === "memory_waiting") this.note(`  ? ${v.asks ? `a note to replace #${v.asks}` : "a new rule"} waits for your OK: ${short(String(v.text).replace(/\s+/g, " "))} · /memory review`, c.y);
     else if (name === "verifying") { this.endLine(); this.set(`Checking the work: ${short(v.cmd)}`); }
     else if (name === "verification") {
       if (!v.ok) this.note(this.draft ? `✗ ${v.cmd} fails, so the answer above does not count yet. Working on it.` : `✗ ${v.cmd} fails. Working on it.`, c.y);

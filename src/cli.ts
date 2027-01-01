@@ -185,7 +185,7 @@ async function inTerminal<T>(work: (o: Required<Pick<RunOpts, "ask" | "signal" |
   finally { ui.stop(); mute(); }
 }
 
-type HereOpts = Pick<RunOpts, "prompt" | "role" | "history" | "images" | "plan" | "threadId">;
+type HereOpts = Pick<RunOpts, "prompt" | "role" | "history" | "images" | "plan" | "threadId" | "said">;
 async function runHere(ctx: Ctx, o: HereOpts) {
   const inbox: string[] = [];
   let change: number | undefined;
@@ -245,6 +245,10 @@ async function chatRepl(ctx: Ctx, role: string, resume?: string) {
     } catch {} // no model yet: the first message says what is missing
   };
   await tellRoom();
+  const { reviewList, waitingCount } = await import("./review");
+  let asked = waitingCount(ctx);
+  const toReview = reviewList(ctx).length;
+  if (toReview) console.log(`${fancy ? "  " : ""}${c.y(`${toReview} note${toReview > 1 ? "s" : ""} to review`)} ${c.d("· /memory review")}`);
   const chosen: Partial<Record<Role, string>> = {}; // models picked with /model: this chat only
   // In a terminal the prompt is closed while something else runs, so that nothing else reads the keys then.
   // Piped lines share one reader and wait their turn.
@@ -356,7 +360,7 @@ async function chatRepl(ctx: Ctx, role: string, resume?: string) {
     got.images.forEach((b, i) => showPicture(b, pics[i] ?? "picture"));
     const images = [...got.images, ...pasted]; pasted = [];
     const length = history.length;
-    const r = await runHere(ctx, { prompt: got.prompt, images, role: role as any, history, threadId: thread, plan });
+    const r = await runHere(ctx, { prompt: got.prompt, said: words, images, role: role as any, history, threadId: thread, plan });
     past.push({ change: r.change, length });
     if (unsure) await tellRoom(true); // Ollama has loaded the model by now
     if (r.left.length) waitingFor = r.left.join("\n"); // written too late for this answer: it is the next message
@@ -371,6 +375,9 @@ async function chatRepl(ctx: Ctx, role: string, resume?: string) {
     // A run that was stopped or failed can end on a tool result. Close that turn, or the next message would count as part of it.
     if (r.status === "error" && history.at(-1)?.role !== "assistant") history.push({ role: "assistant", content: `(stopped: ${r.error})` });
     void learnLater(ctx, false);
+    const now = waitingCount(ctx); // learning runs in the background, so this also tells about what came from earlier messages
+    if (now > asked) console.log(c.y(`${now} note${now > 1 ? "s wait" : " waits"} for your OK`) + c.d(" · /memory review"));
+    asked = now;
     if (plan && r.status === "ok" && tty && !waitingFor) {
       if (await confirmTty("Carry out this plan?", undefined, "the plan is ready")) waitingFor = "Yes, carry out this plan.";
       else console.log(c.d("Nothing was changed. Say what should be different, or go on with something else."));
@@ -564,7 +571,7 @@ async function main() {
       const got = attach(ctx, text, true), old = f.continue || f.resume ? loadChat(ctx, f.resume && f.resume !== true ? String(f.resume) : undefined) : null;
       const images = [...got.images, ...(f.image ? String(f.image).split(",").map((p) => { if (!/\.(png|jpe?g|gif|webp)$/i.test(p)) throw new Error(`${p} is not a picture`); return readFileSync(p).toString("base64"); }) : [])];
       for (const p of got.problems) console.error(c.y(`! ${p}`));
-      const o: HereOpts = { prompt: got.prompt, images, role: (f.role as any) ?? "default", plan: !!f.plan, history: old?.messages, threadId: old?.thread ?? newThread() };
+      const o: HereOpts = { prompt: got.prompt, said: pos.filter((p) => p !== "-").join(" "), images, role: (f.role as any) ?? "default", plan: !!f.plan, history: old?.messages, threadId: old?.thread ?? newThread() };
       const r = f.json || f["stream-json"] ? await runJson(ctx, o, !!f["stream-json"]) : await runHere(ctx, o);
       await learnLater(ctx, learnsNow(f["learn-now"]));
       process.exitCode = r.status === "error" ? 1 : 0;
@@ -672,15 +679,39 @@ async function main() {
     case "recall": return console.log(formatMemories((await import("./brain")).searchBrains(ctx, pos.join(" "), 12)) || "No memories.");
     case "memory": {
       const [sub, ...a] = pos;
-      if (sub === "add") { const r = remember(ctx, { kind: a[0] as any, text: a.slice(1).join(" "), title: f.title as string | undefined }); return console.log(r.created ? `#${r.id}` : `reinforced #${r.id}`); }
+      if (sub === "add") { const r = remember(ctx, { kind: a[0] as any, text: a.slice(1).join(" "), title: f.title as string | undefined, ...(process.env.MEELIN_AGENT ? { origin: "mcp" } : {}) }); return console.log(r.created ? `#${r.id}` : `reinforced #${r.id}`); }
       const B = await import("./brain");
       if (sub === "used") {
         const row = openDb(ctx).query(`SELECT s.id, s.prompt, t.attrs FROM spans t JOIN sessions s ON s.id=t.session_id WHERE t.name='retrieve' AND ${a[0] ? "s.id=?" : "json_extract(t.attrs,'$.memories') IS NOT NULL"} ORDER BY t.id DESC LIMIT 1`).get(...(a[0] ? [+a[0]] : [])) as any;
         const used: import("./brain").UsedMemory[] = row ? JSON.parse(row.attrs || "{}").memories ?? [] : [];
         if (!row) return console.log("nothing yet: ask something first");
         console.log(`${c.d(`session ${row.id}:`)} ${row.prompt.replace(/\s+/g, " ").slice(0, 90)}`);
-        for (const m of used) console.log(`\n${c.b(m.ref)} ${m.kind} ${c.d(`· ${m.date} · ${m.by} · ${m.why}${m.branch ? ` · branch ${m.branch}` : ""}`)}${m.gone ? c.y(`\n  ! not in this checkout: ${m.gone.join(", ")}`) : ""}\n  ${m.text}`);
-        return console.log(used.length ? c.d("\nWrong or out of date? memory edit <id> <text> · memory off <id> · memory forget <id>") : "no memories were given to it");
+        for (const m of used) console.log(`\n${c.b(m.ref)} ${m.kind} ${c.d(`· ${m.date} · ${m.by} · ${m.why}${m.branch ? ` · branch ${m.branch}` : ""}`)}${m.gone ? c.y(`\n  ! not in this checkout: ${m.gone.join(", ")}`) : ""}${m.changed ? c.y(`\n  ! the code changed since: ${m.changed.join(", ")}`) : ""}${m.waiting ? c.y("\n  ! not approved: the agent was told it is only a hint") : ""}${m.disputed ? c.y(`\n  ! #${m.disputed} may correct it`) : ""}\n  ${m.text}`);
+        return console.log(used.length ? c.d("\nWrong or out of date? memory review · memory edit <id> <text> · memory off <id> · memory forget <id>") : "no memories were given to it");
+      }
+      if (sub === "review" || sub === "check") {
+        const R = await import("./review");
+        if (sub === "check") { console.log(c.d("A model compares the notes…")); const r = await R.findConflicts(ctx); console.log(r.found ? `${r.found} pair${r.found > 1 ? "s" : ""} of notes disagree` : `no contradictions in ${r.looked} notes`); if (!r.found) return; }
+        const items = R.reviewList(ctx);
+        if (!items.length) return console.log("nothing to review. Look for contradictions with a model: meelin memory check");
+        if (!process.stdin.isTTY || !process.stdout.isTTY || f.list || process.env.MEELIN_AGENT) {
+          for (const i of items) console.log(`${R.itemText(i, c).text}\n`);
+          return console.log(c.d("use it, or still true: meelin memory approve <id> · never use it: memory off <id> · delete: memory forget <id>\none of two: memory replace <keep> <drop> · both: memory both <a> <b>"));
+        }
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        const gone = new Promise<null>((done) => rl.once("close", () => done(null)));
+        rl.once("SIGINT", () => rl.close());
+        try { const n = await R.reviewInTerminal(ctx, c, (q) => Promise.race([rl.question(q), gone]), (s) => console.log(s)); const left = R.reviewList(ctx).length; console.log(`\n${n} decided${left ? `, ${left} left: /memory review` : ", nothing left"}`); }
+        finally { rl.close(); }
+        return;
+      }
+      if (sub === "approve" || sub === "replace" || sub === "both") {
+        const R = await import("./review"), ids = a.map((x) => +x.replace(/^#/, ""));
+        if (!ids.length || ids.some((n) => !Number.isInteger(n)) || (sub !== "approve" && ids.length !== 2)) throw new Error(`use: meelin memory ${sub} ${{ approve: "<id> [<id> …]", replace: "<id to keep> <id to drop>", both: "<id> <id>" }[sub]} (see: meelin memory review)`);
+        if (sub === "replace") { R.replaceMemory(ctx, ids[0], ids[1]); return console.log(`#${ids[0]} is used, #${ids[1]} no longer`); }
+        if (sub === "both") { R.keepBoth(ctx, ids[0], ids[1]); return console.log("both are used"); }
+        for (const id of ids) { const over = R.approveMemory(ctx, id); console.log(`#${id} is used${over.length ? `, ${over.map((o) => `#${o}`).join(" ")} no longer` : ""}`); }
+        return;
       }
       if (["show", "edit", "off", "on", "forget"].includes(sub)) {
         const id = +String(a[0] ?? "").replace(/^[#g]/, ""), at = /^g/.test(a[0] ?? "") ? B.globalCtx(ctx) : ctx;
@@ -690,8 +721,8 @@ async function main() {
         if (sub === "forget") { forget(at, id); return console.log("forgotten"); }
         if (sub === "edit") { const text = a.slice(1).join(" ").trim(); if (!text) throw new Error('use: meelin memory edit <id> "new text"'); B.updateMemory(at, id, { text }); return console.log(`${a[0]} now says: ${text}`); }
         if (sub !== "show") { B.switchMemory(at, id, sub === "on"); return console.log(sub === "on" ? `${a[0]} is used again` : `${a[0]} is kept, but not used. Back on: meelin memory on ${a[0]}`); }
-        const off = B.silentMemories(at).get(id), gone = at === ctx ? (await import("./place")).checkout(ctx.root)(m.files, m.place).gone : [];
-        return console.log(`${c.b(a[0])} ${m.kind}${m.title ? ` "${m.title}"` : ""} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)} · ${B.writtenBy(m.origin)} ${m.place?.commit ? ` · written on ${m.place.branch || "no branch"} at ${m.place.commit}` : ""} · used ${m.hits} times${off ? ` · ${off}` : ""}`)}${gone.length ? c.y(`\n! not in this checkout: ${gone.join(", ")}`) : ""}\n${m.text}${m.files.length ? `\n${c.d(`files: ${m.files.join(", ")}`)}` : ""}${m.links.length ? `\n${c.d(`linked: ${[...new Set(m.links.filter((l) => l.id !== id).map((l) => `#${l.id}`))].join(" ")}`)}` : ""}`);
+        const off = B.silentMemories(at).get(id), look = at === ctx ? (await import("./place")).checkout(ctx.root) : null, gone = look?.(m.files, m.place).gone ?? [], changed = look?.changed(m.text, m.place) ?? [];
+        return console.log(`${c.b(a[0])} ${m.kind}${m.title ? ` "${m.title}"` : ""} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)} · ${B.writtenBy(m.origin)} ${m.place?.commit ? ` · written on ${m.place.branch || "no branch"} at ${m.place.commit}` : ""} · used ${m.hits} times${off ? ` · ${off}` : ""}`)}${B.waits(ctx, m) ? c.y(`\n! waits for your approval: meelin memory approve ${id}`) : ""}${gone.length ? c.y(`\n! not in this checkout: ${gone.join(", ")}`) : ""}${changed.length ? c.y(`\n! the code changed since: ${changed.join(", ")} (still true? meelin memory approve ${id})`) : ""}\n${m.text}${m.files.length ? `\n${c.d(`files: ${m.files.join(", ")}`)}` : ""}${m.links.length ? `\n${c.d(`linked: ${[...new Set(m.links.filter((l) => l.id !== id).map((l) => `#${l.id}`))].join(" ")}`)}` : ""}`);
       }
       if (sub === "export") { exportMemoryMd(ctx); return console.log(join(ctx.dir, "MEMORY.md")); }
       if (sub === "share") { const r = (await import("./brain")).shareMemory(ctx, +a[0], a[1] ?? "global"); return console.log(`${r.created ? "shared" : "reinforced"} → ${r.brain} #${r.id}`); }
@@ -699,7 +730,9 @@ async function main() {
       if (sub === "keep") { const r = B.keepHere(ctx, +String(a[0] ?? "").replace(/^#/, "")); return console.log(`#${String(a[0]).replace(/^#/, "")} stays in this project${r.removed ? `; its copy g${r.removed} for all projects is removed` : ""}`); }
       if (f.global || sub === "global") return console.log((await import("./brain")).listGlobalMemories(ctx, 100).map((m) => `g${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${m.text.slice(0, 110)} ${c.d(m.origin ?? "")}`).join("\n") || "global brain is empty");
       const silent = B.silentMemories(ctx);
-      console.log(listMemories(ctx, 100).map((m) => `#${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${silent.has(m.id) ? c.y(`(${silent.get(m.id)}) `) : ""}${m.title ? c.b(m.title) + " " : ""}${m.text.slice(0, 120)} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)}, ${B.writtenBy(m.origin)}`)}`).join("\n") || "empty");
+      console.log(listMemories(ctx, 100).map((m) => `#${m.id} ${c.d(m.kind.padEnd(10))} ×${m.strength.toFixed(1)} ${silent.has(m.id) ? c.y(`(${silent.get(m.id)}) `) : B.waits(ctx, m) ? c.y("(waits for you) ") : ""}${m.title ? c.b(m.title) + " " : ""}${m.text.slice(0, 120)} ${c.d(`· ${new Date(m.created_at * 1000).toISOString().slice(0, 10)}, ${B.writtenBy(m.origin)}`)}`).join("\n") || "empty");
+      const open = (await import("./review")).reviewList(ctx).length;
+      if (open) console.log(`\n${c.b(`${open} to review:`)} ${c.d("new rules, notes that disagree, and notes about code that changed: meelin memory review")}`);
       const share = B.shareable(ctx), copied = B.copiedUnasked(ctx);
       if (share.length) console.log(`\n${c.b("Often useful here. Useful in all your projects?")}\n${share.slice(0, 8).map((m) => `  #${m.id} ${m.text.slice(0, 120)}`).join("\n")}\n${c.d("yes: meelin memory promote <id> · only here: meelin memory keep <id>")}`);
       if (copied.length) console.log(`\n${c.b("Copied to all projects by an older version, without asking:")}\n${copied.slice(0, 8).map((m) => `  #${m.id} ${m.text.slice(0, 120)}`).join("\n")}\n${c.d("fine: meelin memory promote <id> · take it back: meelin memory keep <id>")}`);
@@ -996,7 +1029,7 @@ async function main() {
     default:
       // Bare text = one-shot run: `meelin fix the flaky test`
       if (cmd && !cmd.startsWith("-")) {
-        const result = await runHere(ctx, { prompt: [cmd, ...rest].join(" ") });
+        const result = await runHere(ctx, { prompt: [cmd, ...rest].join(" "), said: [cmd, ...rest].join(" ") });
         await learnLater(ctx);
         if (result.status === "error") process.exitCode = 1;
         return;

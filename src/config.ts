@@ -45,7 +45,7 @@ export interface Config {
    * connect: other brains searched read-only alongside this one: registered workspace names/ids, or "@name" shared brains.
    * searchAlways: every agent turn and every search also queries the global + connected brains.
    */
-  brain: { home: "workspace" | "global"; connect: string[]; searchAlways: boolean }; // verify: auto | off | <command>
+  brain: { home: "workspace" | "global"; connect: string[]; searchAlways: boolean; /** Notes that agents wrote: "rules" = their preferences and decisions become rules only after a person approved them, "all" = nothing is used before that, "off" = used right away. */ approve: "rules" | "all" | "off" }; // verify: auto | off | <command>
   /** AGENTS.md upkeep (src/agentsmd.ts). auto: refresh facts in files that carry Meelin's block; review: only show what is out of date. */
   agentsMd: { mode: "auto" | "review" | "off"; /** Reference files (docs/agents/) for folders with at least minFiles code files. */ references: boolean; minFiles: number };
   forge: { autoApproveReadonly: boolean; autoApproveSkills: boolean; sandbox: boolean; disableBelowSuccess: number; /** Use the tools and skills kept in the Meelin home here. */ useGlobal: boolean; /** Where a tool goes when a person approves it. */ keepIn: "workspace" | "global" };
@@ -99,7 +99,7 @@ export const DEFAULT_CONFIG: Config = {
   mcp: { servers: {} },
   workers: { concurrency: 2, pollMs: 1500, maxReviewRounds: 2, useWorktrees: true, humanReview: true },
   agent: { maxSteps: 40, recallK: 8, searchK: 8, verify: "auto", verifyRounds: 2, parallel: 3 },
-  brain: { home: "workspace", connect: [], searchAlways: true },
+  brain: { home: "workspace", connect: [], searchAlways: true, approve: "rules" },
   agentsMd: { mode: "auto", references: true, minFiles: 5 },
   forge: { autoApproveReadonly: true, autoApproveSkills: true, sandbox: true, disableBelowSuccess: 0.5, useGlobal: true, keepIn: "workspace" },
   index: {
@@ -183,6 +183,8 @@ export function sanitizeWorkspace(ws: any, base: Config): { cfg: any; ignored: s
   if (cfg.agent?.disabledTools) cfg.agent.disabledTools = [...new Set([...(base.agent.disabledTools ?? []), ...cfg.agent.disabledTools])]; // may add, never re-enable
   const quiet: any = { off: 0, review: 1, auto: 2 };
   if (cfg.agentsMd?.mode && !(quiet[cfg.agentsMd.mode] <= quiet[base.agentsMd.mode])) drop("agentsMd.mode"); // a repo may not switch on writes the user switched off
+  const strict: any = { off: 0, rules: 1, all: 2 };
+  if (cfg.brain?.approve && !(strict[cfg.brain.approve] >= strict[base.brain.approve])) drop("brain.approve");
   drop("notifications.webhooks"); drop("notifications.ntfy");
   for (const k of Object.keys(cfg.connectors ?? {})) drop(`connectors.${k}`);
   for (const k of Object.keys(cfg.server ?? {})) drop(`server.${k}`);

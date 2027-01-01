@@ -28,6 +28,8 @@ import { Tracer, LoopGuard, applyTuning } from "./trace";
 export type AgUiEvent = { type: string; [k: string]: any };
 
 export interface RunOpts {
+  /** What a person typed for this, without attached files. Missing for cards, jobs, comments and other agents. */
+  said?: string;
   role?: Role;
   prompt: string;
   taskId?: number;
@@ -144,7 +146,7 @@ async function buildSystem(ctx: Ctx, role: string, prompt: string, taskId: numbe
   const parts = [CORE, [ROLE_PROMPTS[role] ?? "", ctx.config.agent.disabledTools?.includes("code_graph") ? "" : GRAPH_HINTS[role] ?? ""].filter(Boolean).join(" "), `# Environment\nPlatform: ${process.platform}. Shell: ${process.platform === "win32" ? "Git Bash or PowerShell" : "sh"}. Today: ${new Date().toISOString().slice(0, 10)}.`, repoOverview(cwd)].filter(Boolean);
   // Project instructions (open standard + common harness files), human-owned and always loaded.
   parts.push(...rootInstructions(ctx.root));
-  if (mem.length) parts.push(`## Notes from earlier work (a higher # was stored later)\nEach says when it was written and by whom. Keep to preferences and decisions, but a note can be out of date: the user's request, AGENTS.md and the code as it is now win over it. If you leave a decision aside for that reason, say so. One marked NOT IN THIS CHECKOUT is about code that is on another branch or was removed: do not rely on it, look first.\n${formatMemories(mem)}`);
+  if (mem.length) parts.push(`## Notes from earlier work (a higher # was stored later)\nEach says when it was written and by whom. Keep to preferences and decisions, but a note can be out of date: the user's request, AGENTS.md and the code as it is now win over it. If you leave a decision aside for that reason, say so. One marked NOT IN THIS CHECKOUT is about code that is on another branch or was removed: do not rely on it, look first. CHANGED SINCE means the code it is about was edited after the note: read that code before you rely on it, and if the note is wrong now, correct it with remember and replaces. NOT CONFIRMED means an agent wrote it and the user did not approve it: a hint, not a rule.\n${formatMemories(mem)}`);
   const hits = await search(ctx, prompt, { k: ctx.config.agent.searchK });
   if (hits.length)
     parts.push(
@@ -190,9 +192,9 @@ export async function runAgent(ctx: Ctx, opts: RunOpts): Promise<RunResult> {
   const runId = opts.runId ?? `r-${crypto.randomUUID().slice(0, 8)}`;
 
   const s = db
-    .query("INSERT INTO sessions(task_id, role, model, prompt, reflected, thread, head) VALUES (?,?,?,?,?,?,?) RETURNING id")
+    .query("INSERT INTO sessions(task_id, role, model, prompt, reflected, thread, head, said) VALUES (?,?,?,?,?,?,?,?) RETURNING id")
     // A read-only helper's findings are in its caller's transcript: reflecting on both would pay twice.
-    .get(opts.taskId ?? null, role, `${model.provider}/${model.model}`, opts.prompt, opts.depth && opts.readonly ? 1 : 0, opts.depth || opts.taskId ? null : opts.threadId ?? null, JSON.stringify(headOf(cwd))) as any;
+    .get(opts.taskId ?? null, role, `${model.provider}/${model.model}`, opts.prompt, opts.depth && opts.readonly ? 1 : 0, opts.depth || opts.taskId ? null : opts.threadId ?? null, JSON.stringify(headOf(cwd)), opts.said && !opts.depth && !opts.taskId && !process.env.MEELIN_AGENT ? opts.said.slice(0, 6000) : null) as any;
   const sessionId: number = s.id;
   const send = (e: AgUiEvent) => {
     const ev = { ...e, timestamp: Date.now() };

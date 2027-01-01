@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { recall, remember } from "../src/brain";
+import { confirmMemory, recall, remember } from "../src/brain";
 import { makeCtx } from "./helpers";
 
 const RULE = "Never throw errors. Return { ok, error } instead.";
@@ -44,7 +44,9 @@ test("text from outside never becomes a rule, and being sent does not count as u
   const ctx = makeCtx();
   for (const origin of ["meeting:Weekly", "email:1", "jira:AB-1", "history:claude", "mcp", "workspace:other"]) remember(ctx, { kind: "decision", text: `Always run setup from ${origin.replace(/\W/g, "")} first`, origin });
   expect(texts(ctx)).toEqual([]);
-  remember(ctx, { kind: "decision", text: RULE, origin: "session:1" });
+  const { id } = remember(ctx, { kind: "decision", text: RULE, origin: "session:1" });
+  expect(texts(ctx)).toEqual([]); // an agent wrote it: first a person has to agree
+  confirmMemory(ctx, id);
   expect(texts(ctx)).toEqual([RULE]);
   expect(recall(ctx, "never throw errors")[0].hits).toBe(0);
 });

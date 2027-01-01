@@ -74,7 +74,7 @@ export async function meelinSession(base: Pick<Ctx, "config">, repo: string, pro
   const db = openDb(ctx);
   const before = (db.query("SELECT COALESCE(MAX(id),0) id FROM sessions").get() as any).id;
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), o.timeoutS * 1000), t0 = performance.now();
-  const r = await runAgent(ctx, { role: o.role as any, prompt, maxSteps: MAX_STEPS, signal: stop.signal });
+  const r = await runAgent(ctx, { said: prompt, role: o.role as any, prompt, maxSteps: MAX_STEPS, signal: stop.signal });
   clearTimeout(timer);
   const ms = Math.round(performance.now() - t0);
   await o.onAnswer?.();

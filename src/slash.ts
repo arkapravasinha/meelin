@@ -48,7 +48,7 @@ export const SLASH: Slash[] = [
   { name: "search", args: "<words>", desc: "Search code and knowledge", cli: ["search"] },
   { name: "graph", args: "<callers|callees|impact|deps|defs|unused> <name>", desc: "Who uses this code", cli: ["graph"] },
   { name: "recall", args: "<words>", desc: "Search what Meelin remembers", cli: ["recall"] },
-  { name: "memory", args: "[used|show|edit|off|forget]", desc: "What Meelin remembers, and what it used", cli: ["memory"], bare: ["ls"] },
+  { name: "memory", args: "[review|used|show|edit|off|forget]", desc: "What Meelin remembers, and what it used", cli: ["memory"], bare: ["ls"] },
   { name: "learn", desc: "What Meelin has learned, and from where", cli: ["learn"] },
   { name: "reflect", desc: "Learn from the latest sessions now", cli: ["reflect"] },
   { name: "evolve", desc: "Improve prompts and tools from past sessions", cli: ["evolve"] },
@@ -123,7 +123,7 @@ export function options(name: string, before: string[], from: Sources): Option[]
       if (n === 1) return sub === "use-global" ? list("on", "off") : sub === "ls" ? [] : from.tools();
       return n === 2 && sub === "keep" ? list("global", "workspace") : [];
     case "skills": return n === 0 ? list("keep") : sub !== "keep" ? [] : n === 1 ? from.skills() : n === 2 ? list("global", "workspace") : [];
-    case "memory": return n ? [] : [{ value: "used", desc: "what the last answer was given, and why" }, { value: "show", desc: "one in full" }, { value: "edit", desc: "change its text" }, { value: "off", desc: "keep it, but do not use it" }, { value: "on" }, ...list("ls", "add", "forget", "export", "global", "promote", "keep")];
+    case "memory": return n ? [] : [{ value: "review", desc: "approve, correct or remove notes, one by one" }, { value: "used", desc: "what the last answer was given, and why" }, { value: "show", desc: "one in full" }, { value: "edit", desc: "change its text" }, { value: "off", desc: "keep it, but do not use it" }, { value: "on" }, ...list("ls", "add", "forget", "export", "global", "promote", "keep", "approve", "replace", "both"), { value: "check", desc: "let a model look for contradictions" }];
     case "jobs": return n ? [] : list("add", "run", "pause", "resume", "rm", "log", "explain");
     case "tasks": return n ? [] : list("ls", "add", "show", "move");
     case "resume": return n ? [] : from.chats?.() ?? [];
